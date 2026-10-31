@@ -1608,7 +1608,7 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
       if (request.method === 'GET') {
         const { data, error } = await supabaseAdmin
           .from('admins')
-          .select('*')
+          .select('*, projects(name)')
           .order('created_at', { ascending: false });
 
         if (error) {
@@ -1669,7 +1669,7 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
         const { data, error } = await supabaseAdmin
           .from('admins')
           .upsert(insertData)
-          .select()
+          .select('*, projects(name)')
           .single();
 
         if (error) {
@@ -2237,7 +2237,7 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
 
         <div class="card" style="margin-top: 20px;">
           <h3>2. Blog Page Integration (Single Post Reader)</h3>
-          <p style="margin-top: 5px; margin-bottom: 15px;">Copy the code below and place it on your Blog detail page. The script will dynamically load the post based on URL path (e.g. `/blog/1`) or query params (e.g. `?id=1`).</p>
+          <p style="margin-top: 5px; margin-bottom: 15px;">Copy the code below and place it on your Blog detail page. The script will dynamically load the post based on URL path (e.g. <code>/blog/1</code>) or query params (e.g. <code>?id=1</code>).</p>
           <label>Embed HTML Snippet (Blog Page)</label>
           <div id="integration-snippet-blog" class="snippet-box"></div>
           <button class="btn" style="margin-top: 15px;" onclick="copySnippetBlog()">Copy Blog Page Snippet</button>
@@ -3082,15 +3082,15 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
         '</body>\\n' +
         '</html>';
 
-      const contactCurl = 'curl -X POST "' + contactApiSnippet + '" \\\\\\n' +
-        '  -H "Content-Type: application/json" \\\\\\n' +
-        '  -d \\'{\\n' +
-        '    "sender_name": "Jane Smith",\\n' +
-        '    "sender_email": "jane@example.com",\\n' +
-        '    "phone_number": "+1 555-123-4567",\\n' +
-        '    "subject": "Inquiry",\\n' +
-        '    "message": "Hello, I would like to learn more about your services."\\n' +
-        '  }\\';
+      const contactCurl = 'curl -X POST "' + contactApiSnippet + '" \\\n' +
+        '  -H "Content-Type: application/json" \\\n' +
+        '  -d \'{\n' +
+        '    "sender_name": "Jane Smith",\n' +
+        '    "sender_email": "jane@example.com",\n' +
+        '    "phone_number": "+1 555-123-4567",\n' +
+        '    "subject": "Inquiry",\n' +
+        '    "message": "Hello, I would like to learn more about your services."\n' +
+        '  }\'';
 
       const contactJs = '// JavaScript / Fetch Example\\n' +
         'async function submitContactForm(event) {\\n' +
@@ -3462,9 +3462,9 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
         tdProject.style.fontSize = '13px';
         if (u.project_id) {
           const proj = projectsCache.find(p => p.id === u.project_id);
-          tdProject.innerText = proj ? proj.name : u.project_id;
+          tdProject.innerText = (u.projects && u.projects.name) ? u.projects.name : (proj ? proj.name : u.project_id);
         } else {
-          tdProject.innerHTML = '<span style="color:var(--accent);">Global Access</span>';
+          tdProject.innerHTML = '<span style="color:var(--accent);">' + (u.role === 'admin' ? 'Global Admin' : (u.role === 'sales' ? 'Global Sales / Dialer' : 'Global Access')) + '</span>';
         }
         
         const tdActions = document.createElement('td');
