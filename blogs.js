@@ -1391,22 +1391,51 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
 
       // Dynamic CORS enforcement based on project base_url
       const reqOrigin = request.headers.get('Origin');
-      const baseHost = project.base_url ? new URL(project.base_url).host : null;
-      const originHost = reqOrigin ? new URL(reqOrigin).host : null;
+      let baseHost = null;
+      if (project.base_url) {
+        try {
+          const urlStr = project.base_url.startsWith('http://') || project.base_url.startsWith('https://') 
+            ? project.base_url 
+            : `https://${project.base_url}`;
+          baseHost = new URL(urlStr).host.toLowerCase();
+        } catch (e) {}
+      }
 
-      // Allow requests if origin matches base_url, or allow all if base_url is not set strict
-      // To be safe and testable, we set CORS to match the exact origin if it matches baseHost
+      let originHost = null;
+      if (reqOrigin) {
+        try {
+          originHost = new URL(reqOrigin).host.toLowerCase();
+        } catch (e) {}
+      }
+
+      const cleanBaseHost = baseHost ? baseHost.replace(/^www\./, '') : null;
+      const cleanOriginHost = originHost ? originHost.replace(/^www\./, '') : null;
+
+      const isLocal = cleanOriginHost && (
+        cleanOriginHost === 'localhost' ||
+        cleanOriginHost.startsWith('localhost:') ||
+        cleanOriginHost === '127.0.0.1' ||
+        cleanOriginHost.startsWith('127.0.0.1:')
+      );
+
+      const isDomainMatch = !cleanBaseHost || !cleanOriginHost || isLocal ||
+        cleanOriginHost === cleanBaseHost ||
+        cleanOriginHost.endsWith('.' + cleanBaseHost);
+
       const strictCorsHeaders = {
         'Access-Control-Allow-Methods': 'POST, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Allow-Origin': reqOrigin || '*',
+        'Content-Type': 'application/json'
       };
 
-      if (baseHost && originHost && baseHost !== originHost && originHost !== 'localhost:8082' && originHost !== '127.0.0.1:8082') {
+      if (!isDomainMatch) {
         // Enforce CORS
-        return new Response(JSON.stringify({ error: "Unauthorized domain." }), { status: 403, headers: corsHeaders });
+        return new Response(JSON.stringify({ error: "Unauthorized domain." }), { 
+          status: 403, 
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
+        });
       }
-      
-      strictCorsHeaders['Access-Control-Allow-Origin'] = reqOrigin || '*';
 
       // Rate limiting
       const ip = request.headers.get('CF-Connecting-IP') || '';
