@@ -367,9 +367,14 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
             '</div>';
 
           card.addEventListener('click', function() {
-            let baseUrl = redirectUrl.split('?')[0].replace(/\\/$/, '');
+            let baseUrl = redirectUrl.split('?')[0].replace(/\/$/, '');
             let params = redirectUrl.split('?')[1] ? ('&' + redirectUrl.split('?')[1]) : '';
-            let targetUrl = baseUrl + '/' + (blog.slug || '') + '?id=' + blog.id + params;
+            let targetUrl;
+            if (listContainer.dataset.routing === 'query' || listContainer.dataset.routing === 'param') {
+              targetUrl = baseUrl + '/?id=' + blog.id + (blog.slug ? '&slug=' + encodeURIComponent(blog.slug) : '') + params;
+            } else {
+              targetUrl = baseUrl + '/' + (blog.slug || '') + '?id=' + blog.id + params;
+            }
             window.location.href = targetUrl;
           });
           gridEl.appendChild(card);
