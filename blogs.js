@@ -72,11 +72,11 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
 
       const embedScript = `
 (function() {
-  const workerOrigin = "${url.origin}";
+  const defaultWorkerOrigin = "${url.origin}";
 
   // Insert Base CSS
   const style = document.createElement('style');
-  style.innerHTML = 
+  style.textContent = 
     '.cf-blog-grid {' +
     '  display: grid;' +
     '  grid-template-columns: 1fr;' +
@@ -116,6 +116,7 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
     '  height: 100%;' +
     '  object-fit: cover;' +
     '  transition: transform 0.4s ease;' +
+    '  display: block;' +
     '}' +
     '.cf-blog-card:hover .cf-blog-image img {' +
     '  transform: scale(1.05);' +
@@ -236,6 +237,7 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
     '  width: 100%;' +
     '  height: 100%;' +
     '  object-fit: cover;' +
+    '  display: block;' +
     '}' +
     '.cf-post-body p {' +
     '  font-size: 16px;' +
@@ -303,328 +305,424 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
     '}';
   document.head.appendChild(style);
 
-  const fallbackImg = 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" fill="%23e2e8f0"><rect width="100%" height="100%"/></svg>';
+  // Fast, strict HTML sanitizer for rich text body
+  function sanitizeHtml(dirtyHtml) {
+    if (!dirtyHtml || typeof dirtyHtml !== 'string') return '';
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(dirtyHtml, 'text/html');
+      const allowedTags = new Set([
+        'p', 'br', 'b', 'strong', 'i', 'em', 'u', 's', 'strike',
+        'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+        'ul', 'ol', 'li', 'blockquote', 'pre', 'code',
+        'a', 'img', 'figure', 'figcaption', 'table', 'thead', 'tbody', 'tr', 'th', 'td',
+        'hr', 'span', 'div'
+      ]);
+      const allowedAttrs = {
+        'a': new Set(['href', 'title', 'target', 'rel']),
+        'img': new Set(['src', 'alt', 'title', 'width', 'height', 'loading']),
+        '*': new Set(['class', 'style', 'id'])
+      };
 
-  async function checkAndRender() {
-    const listContainer = document.getElementById('certifyied-blog-container') || document.getElementById('certifyied-blog-feed');
-    const postContainer = document.getElementById('certifyied-blog-post') || document.getElementById('certifyied-blog-reader');
-
-    // --- RENDERING LIST MODE (with pagination) ---
-    if (listContainer && !listContainer.dataset.rendered) {
-      listContainer.dataset.rendered = 'true';
-      const projectId = listContainer.dataset.projectId;
-      const pageSize = parseInt(listContainer.dataset.limit) || 9;
-      const redirectUrl = listContainer.dataset.redirectUrl || '/blog';
-
-      if (!projectId) {
-        listContainer.innerHTML = '<p class="cf-blog-error">Error: data-project-id attribute is missing!</p>';
-        return;
-      }
-
-      const gridEl = document.createElement('div');
-      gridEl.className = 'cf-blog-grid';
-      listContainer.appendChild(gridEl);
-
-      const loaderEl = document.createElement('div');
-      loaderEl.className = 'cf-blog-loader';
-      loaderEl.innerText = 'Loading stories...';
-      listContainer.appendChild(loaderEl);
-
-      const paginationEl = document.createElement('div');
-      paginationEl.className = 'cf-pagination';
-      listContainer.appendChild(paginationEl);
-
-      let currentPage = 1;
-      let totalBlogs = 0;
-
-      function renderCards(blogs) {
-        gridEl.innerHTML = '';
-        blogs.forEach(blog => {
-          const card = document.createElement('div');
-          card.className = 'cf-blog-card';
-          const dateStr = blog.created_at ? new Date(blog.created_at).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) : '';
-          
-          let imageHtml = '';
-          let titleHtml = '';
-
-          if (blog.main_image_url) {
-            imageHtml = '<div class="cf-blog-image"><img src="' + blog.main_image_url + '" onerror="this.src=\\'' + fallbackImg + '\\'"></div>';
-            titleHtml = '<h3 class="cf-blog-title">' + (blog.title || 'Untitled') + '</h3>';
-          } else {
-            imageHtml = '<div class="cf-blog-image" style="background: linear-gradient(135deg, rgba(${primaryRgb},0.85), rgba(${primaryRgb},1)), url(\\'https://images.unsplash.com/photo-1557682250-33bd709cbe85?q=80&w=800&auto=format&fit=crop\\') center/cover; padding: 32px 24px 24px; display: flex; align-items: flex-end; justify-content: flex-start; text-align: left;">' +
-                        '  <h3 style="color: white; font-size: 26px; font-weight: 800; margin: 0; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, \\'Segoe UI\\', Roboto, sans-serif; text-shadow: 0 2px 4px rgba(0,0,0,0.15);">' + (blog.title || 'Untitled') + '</h3>' +
-                        '</div>';
-            titleHtml = '';
-          }
-
-          card.innerHTML =
-            imageHtml +
-            '<div class="cf-blog-content">' +
-            (dateStr ? '  <div class="cf-blog-date">' + dateStr + '</div>' : '') +
-            titleHtml +
-            '  <p class="cf-blog-subtitle">' + (blog.subtitle || '') + '</p>' +
-            '  <span class="cf-blog-read-more">Read More →</span>' +
-            '</div>';
-
-          card.addEventListener('click', function() {
-            let baseUrl = redirectUrl.split('?')[0].replace(/\/$/, '');
-            let params = redirectUrl.split('?')[1] ? ('&' + redirectUrl.split('?')[1]) : '';
-            let targetUrl;
-            if (listContainer.dataset.routing === 'query' || listContainer.dataset.routing === 'param') {
-              targetUrl = baseUrl + '/?id=' + blog.id + (blog.slug ? '&slug=' + encodeURIComponent(blog.slug) : '') + params;
-            } else {
-              targetUrl = baseUrl + '/' + (blog.slug || '') + '?id=' + blog.id + params;
+      function cleanNode(node) {
+        const children = Array.from(node.childNodes);
+        for (const child of children) {
+          if (child.nodeType === 1) { // Element
+            const tagName = child.tagName.toLowerCase();
+            if (!allowedTags.has(tagName)) {
+              child.remove();
+              continue;
             }
-            window.location.href = targetUrl;
-          });
-          gridEl.appendChild(card);
-        });
-      }
+            const attrs = Array.from(child.attributes);
+            for (const attr of attrs) {
+              const attrName = attr.name.toLowerCase();
+              const attrVal = attr.value.trim();
 
-      function renderPagination(total) {
-        const totalPages = Math.ceil(total / pageSize);
-        paginationEl.innerHTML = '';
-        if (totalPages <= 1) return;
+              // Strip inline event handlers or dangerous protocols
+              if (attrName.startsWith('on') || /^(javascript|data|vbscript):/i.test(attrVal)) {
+                child.removeAttribute(attr.name);
+                continue;
+              }
 
-        const prevBtn = document.createElement('button');
-        prevBtn.className = 'cf-page-btn';
-        prevBtn.innerHTML = '&#8592; Prev';
-        prevBtn.disabled = currentPage === 1;
-        prevBtn.addEventListener('click', function() {
-          if (currentPage > 1) { currentPage--; loadPage(true); }
-        });
-        paginationEl.appendChild(prevBtn);
+              const tagAllowed = allowedAttrs[tagName] || new Set();
+              if (!tagAllowed.has(attrName) && !allowedAttrs['*'].has(attrName)) {
+                child.removeAttribute(attr.name);
+                continue;
+              }
 
-        const info = document.createElement('span');
-        info.className = 'cf-page-info';
-        info.innerText = 'Page ' + currentPage + ' of ' + totalPages;
-        paginationEl.appendChild(info);
+              if (tagName === 'a' && attrName === 'href') {
+                if (!/^(https?:|\\/|#|mailto:|tel:)/i.test(attrVal)) {
+                  child.removeAttribute(attr.name);
+                } else {
+                  child.setAttribute('rel', 'noopener noreferrer');
+                }
+              }
 
-        const nextBtn = document.createElement('button');
-        nextBtn.className = 'cf-page-btn';
-        nextBtn.innerHTML = 'Next &#8594;';
-        nextBtn.disabled = currentPage === totalPages;
-        nextBtn.addEventListener('click', function() {
-          if (currentPage < totalPages) { currentPage++; loadPage(true); }
-        });
-        paginationEl.appendChild(nextBtn);
-      }
-
-      async function loadPage(scrollToTop = false) {
-        loaderEl.style.display = 'block';
-        gridEl.innerHTML = '';
-        paginationEl.innerHTML = '';
-        const offset = (currentPage - 1) * pageSize;
-        try {
-          const res = await fetch(workerOrigin + '/adminApiBlog/api/blogs/public?projectId=' + projectId + '&limit=' + pageSize + '&offset=' + offset);
-          const data = await res.json();
-          if (data.blogs && data.blogs.length > 0) {
-            totalBlogs = data.total || totalBlogs || data.blogs.length;
-            renderCards(data.blogs);
-            renderPagination(totalBlogs);
-            if (scrollToTop) listContainer.scrollIntoView({ behavior: "smooth", block: "start" });
-          } else if (currentPage === 1) {
-            gridEl.innerHTML = '<p style="color:#64748b; font-size:14px; grid-column:1/-1; text-align:center;">No published stories yet.</p>';
+              if (tagName === 'img' && attrName === 'src') {
+                if (!/^(https?:|\\/)/i.test(attrVal)) {
+                  child.removeAttribute(attr.name);
+                }
+              }
+            }
+            cleanNode(child);
+          } else if (child.nodeType !== 3 && child.nodeType !== 8) {
+            child.remove();
           }
-        } catch (err) {
-          console.error("Error loading blogs:", err);
-          gridEl.innerHTML = '<p class="cf-blog-error">Failed to load stories.</p>';
-        } finally {
-          loaderEl.style.display = 'none';
         }
       }
-      loadPage();
+
+      cleanNode(doc.body);
+      return doc.body.innerHTML;
+    } catch (e) {
+      console.error('Error sanitizing html:', e);
+      return '';
+    }
+  }
+
+  function createCard(blog, redirectUrl, routingMode) {
+    const card = document.createElement('div');
+    card.className = 'cf-blog-card';
+
+    const rawImg = (blog && typeof blog.main_image_url === 'string') ? blog.main_image_url.trim() : '';
+    const isRealImgUrl = /^(https?:|\\/)/i.test(rawImg);
+
+    if (isRealImgUrl) {
+      const imgContainer = document.createElement('div');
+      imgContainer.className = 'cf-blog-image';
+
+      const img = document.createElement('img');
+      img.src = rawImg;
+      img.alt = (blog && blog.title) || '';
+      img.loading = 'lazy';
+      img.onerror = function() {
+        imgContainer.style.display = 'none';
+      };
+      imgContainer.appendChild(img);
+      card.appendChild(imgContainer);
+    } else {
+      const banner = document.createElement('div');
+      banner.className = 'cf-blog-image';
+      banner.style.cssText = 'background: linear-gradient(135deg, rgba(${primaryRgb},0.85), rgba(${primaryRgb},1)), url("https://images.unsplash.com/photo-1557682250-33bd709cbe85?q=80&w=800&auto=format&fit=crop") center/cover; padding: 32px 24px 24px; display: flex; align-items: flex-end; justify-content: flex-start; text-align: left;';
+
+      const bannerTitle = document.createElement('h3');
+      bannerTitle.style.cssText = 'color: white; font-size: 26px; font-weight: 800; margin: 0; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; text-shadow: 0 2px 4px rgba(0,0,0,0.15);';
+      bannerTitle.textContent = (blog && blog.title) || 'Untitled';
+      banner.appendChild(bannerTitle);
+      card.appendChild(banner);
     }
 
-    // --- RENDERING SINGLE POST MODE (OR FALLBACK TO LIST MODE) ---
-    if (postContainer && !postContainer.dataset.rendered) {
-      const projectId = postContainer.dataset.projectId;
-      if (!projectId) {
-        postContainer.innerHTML = '<p class="cf-blog-error">Error: data-project-id attribute is missing!</p>';
-        return;
+    const content = document.createElement('div');
+    content.className = 'cf-blog-content';
+
+    if (blog && blog.created_at) {
+      const dateEl = document.createElement('div');
+      dateEl.className = 'cf-blog-date';
+      try {
+        dateEl.textContent = new Date(blog.created_at).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+      } catch (e) {
+        dateEl.textContent = String(blog.created_at);
       }
+      content.appendChild(dateEl);
+    }
 
-      const urlParams = new URLSearchParams(window.location.search);
-      let blogId = urlParams.get('id') || urlParams.get('slug') || urlParams.get('slug');
-      if (!blogId) {
-        const cleanPath = window.location.pathname.replace(/\\/$/, '');
-        const pathParts = cleanPath.split('/');
-        const lastPart = pathParts[pathParts.length - 1];
-        if (lastPart && lastPart !== 'blog' && lastPart !== 'blogs' && lastPart !== 'index.html') {
-          blogId = lastPart;
-        }
-      }
+    if (isRealImgUrl) {
+      const titleEl = document.createElement('h3');
+      titleEl.className = 'cf-blog-title';
+      titleEl.textContent = (blog && blog.title) || 'Untitled';
+      content.appendChild(titleEl);
+    }
 
-      if (blogId) {
-        postContainer.dataset.rendered = 'true';
-        const postLoaderEl = document.createElement('div');
-        postLoaderEl.className = 'cf-blog-loader';
-        postLoaderEl.innerText = 'Loading story details...';
-        postContainer.appendChild(postLoaderEl);
+    if (blog && blog.subtitle) {
+      const subEl = document.createElement('p');
+      subEl.className = 'cf-blog-subtitle';
+      subEl.textContent = blog.subtitle;
+      content.appendChild(subEl);
+    }
 
-        async function loadPost() {
-          try {
-            const res = await fetch(workerOrigin + '/adminApiBlog/api/blogs/public/single?projectId=' + projectId + '&id=' + blogId);
-            if (!res.ok) {
-              throw new Error('Blog not found');
-            }
-            const data = await res.json();
-            const blog = data.blog;
+    const readMore = document.createElement('span');
+    readMore.className = 'cf-blog-read-more';
+    readMore.textContent = 'Read More →';
+    content.appendChild(readMore);
 
-            postContainer.innerHTML = ''; // Clear loader
+    card.appendChild(content);
 
-            const postWrap = document.createElement('article');
-            postWrap.className = 'cf-post-container';
+    card.addEventListener('click', function() {
+      const rawBase = (redirectUrl || '/blog').split('?')[0];
+      const baseUrl = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
+      const params = redirectUrl && redirectUrl.includes('?') ? ('&' + redirectUrl.split('?')[1]) : '';
+      const encodedId = encodeURIComponent(blog.id);
+      const encodedSlug = blog.slug ? encodeURIComponent(blog.slug) : '';
 
-            const dateStr = blog.created_at ? new Date(blog.created_at).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) : '';
-            const imgSection = blog.main_image_url 
-              ? '<div class="cf-post-image"><img src="' + blog.main_image_url + '" onerror="this.parentNode.style.display=\\'none\\'"></div>'
-              : '';
-
-            let bodyHtml = '';
-            if (blog.paragraphs && Array.isArray(blog.paragraphs)) {
-              blog.paragraphs.forEach(function(p) {
-                if (p.subheading) {
-                  bodyHtml += '<h2>' + p.subheading + '</h2>';
-                }
-                if (p.text) {
-                  bodyHtml += p.text;
-                }
-              });
-            }
-
-            postWrap.innerHTML = 
-              '<header class="cf-post-header">' +
-              (dateStr ? '  <div class="cf-post-meta">Published on ' + dateStr + '</div>' : '') +
-              '  <h1 class="cf-post-title">' + blog.title + '</h1>' +
-              (blog.subtitle ? '  <p class="cf-post-subtitle">' + blog.subtitle + '</p>' : '') +
-              '</header>' +
-              imgSection +
-              '<div class="cf-post-body">' +
-              bodyHtml +
-              '</div>';
-
-            postContainer.appendChild(postWrap);
-          } catch (err) {
-            console.error("Error loading blog details:", err);
-            postContainer.innerHTML = '<p class="cf-blog-error">Story not found or failed to load.</p>';
-          }
-        }
-        loadPost();
+      let targetUrl;
+      if (routingMode === 'query' || routingMode === 'param') {
+        targetUrl = baseUrl + '/?id=' + encodedId + (encodedSlug ? '&slug=' + encodedSlug : '') + params;
       } else {
-        // Fallback to List Mode (with pagination)
-        postContainer.dataset.rendered = 'true';
-        const pageSize2 = parseInt(postContainer.dataset.limit) || 9;
-        const redirectUrl2 = postContainer.dataset.redirectUrl || window.location.pathname;
+        targetUrl = baseUrl + '/' + encodedSlug + '?id=' + encodedId + params;
+      }
+      window.location.href = targetUrl;
+    });
 
-        const gridEl2 = document.createElement('div');
-        gridEl2.className = 'cf-blog-grid';
-        postContainer.appendChild(gridEl2);
+    return card;
+  }
 
-        const loaderEl2 = document.createElement('div');
-        loaderEl2.className = 'cf-blog-loader';
-        loaderEl2.innerText = 'Loading stories...';
-        postContainer.appendChild(loaderEl2);
+  function setupListContainer(container) {
+    if (container.dataset.rendered === 'true') return;
 
-        const paginationEl2 = document.createElement('div');
-        paginationEl2.className = 'cf-pagination';
-        postContainer.appendChild(paginationEl2);
+    const projectId = container.dataset.projectId;
+    if (!projectId) {
+      container.innerHTML = '';
+      const err = document.createElement('p');
+      err.className = 'cf-blog-error';
+      err.textContent = 'Error: data-project-id attribute is missing!';
+      container.appendChild(err);
+      return;
+    }
 
-        let currentPage2 = 1;
-        let totalBlogs2 = 0;
+    container.dataset.rendered = 'true';
+    const workerOrigin = container.dataset.apiOrigin || defaultWorkerOrigin;
+    const pageSize = parseInt(container.dataset.limit, 10) || 9;
+    const redirectUrl = container.dataset.redirectUrl || '/blog';
+    const routingMode = container.dataset.routing;
 
-        function renderCards2(blogs) {
-          gridEl2.innerHTML = '';
-          blogs.forEach(blog => {
-            const card = document.createElement('div');
-            card.className = 'cf-blog-card';
-          const dateStr = blog.created_at ? new Date(blog.created_at).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) : '';
-          let imageHtml2 = '';
-          let titleHtml2 = '';
+    const gridEl = document.createElement('div');
+    gridEl.className = 'cf-blog-grid';
+    container.appendChild(gridEl);
 
-          if (blog.main_image_url) {
-            imageHtml2 = '<div class="cf-blog-image"><img src="' + blog.main_image_url + '" onerror="this.src=\\'' + fallbackImg + '\\'"></div>';
-            titleHtml2 = '<h3 class="cf-blog-title">' + (blog.title || 'Untitled') + '</h3>';
-          } else {
-            imageHtml2 = '<div class="cf-blog-image" style="background: linear-gradient(135deg, rgba(${primaryRgb},0.85), rgba(${primaryRgb},1)), url(\\'https://images.unsplash.com/photo-1557682250-33bd709cbe85?q=80&w=800&auto=format&fit=crop\\') center/cover; padding: 32px 24px 24px; display: flex; align-items: flex-end; justify-content: flex-start; text-align: left;">' +
-                        '  <h3 style="color: white; font-size: 26px; font-weight: 800; margin: 0; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, \\'Segoe UI\\', Roboto, sans-serif; text-shadow: 0 2px 4px rgba(0,0,0,0.15);">' + (blog.title || 'Untitled') + '</h3>' +
-                        '</div>';
-            titleHtml2 = '';
+    const loaderEl = document.createElement('div');
+    loaderEl.className = 'cf-blog-loader';
+    loaderEl.textContent = 'Loading stories...';
+    container.appendChild(loaderEl);
+
+    const paginationEl = document.createElement('div');
+    paginationEl.className = 'cf-pagination';
+    container.appendChild(paginationEl);
+
+    let currentPage = 1;
+    let totalBlogs = 0;
+
+    function renderCards(blogs) {
+      gridEl.innerHTML = '';
+      blogs.forEach(blog => {
+        if (blog && typeof blog === 'object') {
+          gridEl.appendChild(createCard(blog, redirectUrl, routingMode));
+        }
+      });
+    }
+
+    function renderPagination(total) {
+      const totalPages = Math.ceil(total / pageSize);
+      paginationEl.innerHTML = '';
+      if (totalPages <= 1) return;
+
+      const prevBtn = document.createElement('button');
+      prevBtn.className = 'cf-page-btn';
+      prevBtn.textContent = '← Prev';
+      prevBtn.disabled = currentPage === 1;
+      prevBtn.addEventListener('click', function() {
+        if (currentPage > 1) {
+          currentPage--;
+          loadPage(true);
+        }
+      });
+      paginationEl.appendChild(prevBtn);
+
+      const info = document.createElement('span');
+      info.className = 'cf-page-info';
+      info.textContent = 'Page ' + currentPage + ' of ' + totalPages;
+      paginationEl.appendChild(info);
+
+      const nextBtn = document.createElement('button');
+      nextBtn.className = 'cf-page-btn';
+      nextBtn.textContent = 'Next →';
+      nextBtn.disabled = currentPage === totalPages;
+      nextBtn.addEventListener('click', function() {
+        if (currentPage < totalPages) {
+          currentPage++;
+          loadPage(true);
+        }
+      });
+      paginationEl.appendChild(nextBtn);
+    }
+
+    async function loadPage(scrollToTop) {
+      loaderEl.style.display = 'block';
+      gridEl.innerHTML = '';
+      paginationEl.innerHTML = '';
+      const offset = (currentPage - 1) * pageSize;
+      try {
+        const fetchUrl = workerOrigin + '/adminApiBlog/api/blogs/public?projectId=' + encodeURIComponent(projectId) + '&limit=' + encodeURIComponent(pageSize) + '&offset=' + encodeURIComponent(offset);
+        const res = await fetch(fetchUrl);
+        if (!res.ok) throw new Error('Failed to load blogs (status ' + res.status + ')');
+        const data = await res.json();
+        if (data && Array.isArray(data.blogs) && data.blogs.length > 0) {
+          totalBlogs = (typeof data.total === 'number' ? data.total : 0) || totalBlogs || data.blogs.length;
+          renderCards(data.blogs);
+          renderPagination(totalBlogs);
+          if (scrollToTop) {
+            container.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }
-
-            card.innerHTML =
-              imageHtml2 +
-              '<div class="cf-blog-content">' +
-              (dateStr ? '  <div class="cf-blog-date">' + dateStr + '</div>' : '') +
-              titleHtml2 +
-              '  <p class="cf-blog-subtitle">' + (blog.subtitle || '') + '</p>' +
-              '  <span class="cf-blog-read-more">Read More →</span>' +
-              '</div>';
-            card.addEventListener('click', function() {
-              let baseUrl = redirectUrl2.split('?')[0].replace(/\\/$/, '');
-              let params = redirectUrl2.split('?')[1] ? ('&' + redirectUrl2.split('?')[1]) : '';
-              let targetUrl = baseUrl + '/' + (blog.slug || '') + '?id=' + blog.id + params;
-              window.location.href = targetUrl;
-            });
-            gridEl2.appendChild(card);
-          });
+        } else if (currentPage === 1) {
+          const empty = document.createElement('p');
+          empty.style.cssText = 'color:#64748b; font-size:14px; grid-column:1/-1; text-align:center;';
+          empty.textContent = 'No published stories yet.';
+          gridEl.appendChild(empty);
         }
-
-        function renderPagination2(total) {
-          const totalPages = Math.ceil(total / pageSize2);
-          paginationEl2.innerHTML = '';
-          if (totalPages <= 1) return;
-
-          const prevBtn = document.createElement('button');
-          prevBtn.className = 'cf-page-btn';
-          prevBtn.innerHTML = '&#8592; Prev';
-          prevBtn.disabled = currentPage2 === 1;
-          prevBtn.addEventListener('click', function() {
-            if (currentPage2 > 1) { currentPage2--; loadPage2(true); }
-          });
-          paginationEl2.appendChild(prevBtn);
-
-          const info = document.createElement('span');
-          info.className = 'cf-page-info';
-          info.innerText = 'Page ' + currentPage2 + ' of ' + totalPages;
-          paginationEl2.appendChild(info);
-
-          const nextBtn = document.createElement('button');
-          nextBtn.className = 'cf-page-btn';
-          nextBtn.innerHTML = 'Next &#8594;';
-          nextBtn.disabled = currentPage2 === totalPages;
-          nextBtn.addEventListener('click', function() {
-            if (currentPage2 < totalPages) { currentPage2++; loadPage2(true); }
-          });
-          paginationEl2.appendChild(nextBtn);
-        }
-
-        async function loadPage2(scrollToTop = false) {
-          loaderEl2.style.display = 'block';
-          gridEl2.innerHTML = '';
-          paginationEl2.innerHTML = '';
-          const offset = (currentPage2 - 1) * pageSize2;
-          try {
-            const res = await fetch(workerOrigin + '/adminApiBlog/api/blogs/public?projectId=' + projectId + '&limit=' + pageSize2 + '&offset=' + offset);
-            const data = await res.json();
-            if (data.blogs && data.blogs.length > 0) {
-              totalBlogs2 = data.total || totalBlogs2 || data.blogs.length;
-              renderCards2(data.blogs);
-              renderPagination2(totalBlogs2);
-              if (scrollToTop) postContainer.scrollIntoView({ behavior: "smooth", block: "start" });
-            } else if (currentPage2 === 1) {
-              gridEl2.innerHTML = '<p style="color:#64748b; font-size:14px; grid-column:1/-1; text-align:center;">No published stories yet.</p>';
-            }
-          } catch (err) {
-            console.error("Error loading blogs:", err);
-            gridEl2.innerHTML = '<p class="cf-blog-error">Failed to load stories.</p>';
-          } finally {
-            loaderEl2.style.display = 'none';
-          }
-        }
-        loadPage2();
+      } catch (err) {
+        console.error('Error loading blogs:', err);
+        const errEl = document.createElement('p');
+        errEl.className = 'cf-blog-error';
+        errEl.textContent = 'Failed to load stories.';
+        gridEl.appendChild(errEl);
+      } finally {
+        loaderEl.style.display = 'none';
       }
     }
+
+    loadPage(false);
+  }
+
+  function setupPostContainer(container) {
+    if (container.dataset.rendered === 'true') return;
+
+    const projectId = container.dataset.projectId;
+    if (!projectId) {
+      container.innerHTML = '';
+      const err = document.createElement('p');
+      err.className = 'cf-blog-error';
+      err.textContent = 'Error: data-project-id attribute is missing!';
+      container.appendChild(err);
+      return;
+    }
+
+    const workerOrigin = container.dataset.apiOrigin || defaultWorkerOrigin;
+    const urlParams = new URLSearchParams(window.location.search);
+    let blogId = urlParams.get('id') || urlParams.get('slug');
+
+    if (!blogId) {
+      const pName = window.location.pathname;
+      const cleanPath = pName.endsWith('/') ? pName.slice(0, -1) : pName;
+      const pathParts = cleanPath.split('/');
+      const lastPart = pathParts[pathParts.length - 1];
+      if (lastPart && lastPart !== 'blog' && lastPart !== 'blogs' && lastPart !== 'index.html') {
+        blogId = lastPart;
+      }
+    }
+
+    if (blogId) {
+      container.dataset.rendered = 'true';
+      container.innerHTML = '';
+
+      const postLoader = document.createElement('div');
+      postLoader.className = 'cf-blog-loader';
+      postLoader.textContent = 'Loading story details...';
+      container.appendChild(postLoader);
+
+      async function loadPost() {
+        try {
+          const fetchUrl = workerOrigin + '/adminApiBlog/api/blogs/public/single?projectId=' + encodeURIComponent(projectId) + '&id=' + encodeURIComponent(blogId);
+          const res = await fetch(fetchUrl);
+          if (!res.ok) throw new Error('Blog not found (status ' + res.status + ')');
+          const data = await res.json();
+          if (!data || !data.blog || typeof data.blog !== 'object') throw new Error('Invalid blog response');
+          const blog = data.blog;
+
+          container.innerHTML = '';
+
+          const article = document.createElement('article');
+          article.className = 'cf-post-container';
+
+          const header = document.createElement('header');
+          header.className = 'cf-post-header';
+
+          if (blog.created_at) {
+            const meta = document.createElement('div');
+            meta.className = 'cf-post-meta';
+            try {
+              meta.textContent = 'Published on ' + new Date(blog.created_at).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+            } catch (e) {
+              meta.textContent = 'Published on ' + String(blog.created_at);
+            }
+            header.appendChild(meta);
+          }
+
+          const h1 = document.createElement('h1');
+          h1.className = 'cf-post-title';
+          h1.textContent = blog.title || 'Untitled';
+          header.appendChild(h1);
+
+          if (blog.subtitle) {
+            const subtitle = document.createElement('p');
+            subtitle.className = 'cf-post-subtitle';
+            subtitle.textContent = blog.subtitle;
+            header.appendChild(subtitle);
+          }
+          article.appendChild(header);
+
+          const rawImg = (blog.main_image_url || '').trim();
+          if (rawImg && /^(https?:|\\/)/i.test(rawImg)) {
+            const imgWrap = document.createElement('div');
+            imgWrap.className = 'cf-post-image';
+            const img = document.createElement('img');
+            img.src = rawImg;
+            img.alt = blog.title || '';
+            img.loading = 'eager';
+            img.onerror = function() {
+              imgWrap.style.display = 'none';
+            };
+            imgWrap.appendChild(img);
+            article.appendChild(imgWrap);
+          }
+
+          const body = document.createElement('div');
+          body.className = 'cf-post-body';
+
+          if (blog.paragraphs && Array.isArray(blog.paragraphs)) {
+            blog.paragraphs.forEach(function(p) {
+              if (!p || typeof p !== 'object') return;
+              if (p.subheading) {
+                const h2 = document.createElement('h2');
+                h2.textContent = p.subheading;
+                body.appendChild(h2);
+              }
+              if (p.text) {
+                const pDiv = document.createElement('div');
+                pDiv.innerHTML = sanitizeHtml(p.text);
+                body.appendChild(pDiv);
+              }
+            });
+          } else if (blog.content && typeof blog.content === 'string') {
+            const contentDiv = document.createElement('div');
+            contentDiv.innerHTML = sanitizeHtml(blog.content);
+            body.appendChild(contentDiv);
+          }
+
+          article.appendChild(body);
+          container.appendChild(article);
+        } catch (err) {
+          console.error('Error loading blog details:', err);
+          container.innerHTML = '';
+          const errEl = document.createElement('p');
+          errEl.className = 'cf-blog-error';
+          errEl.textContent = 'Story not found or failed to load.';
+          container.appendChild(errEl);
+        }
+      }
+
+      loadPost();
+    } else {
+      const listContainer = document.getElementById('certifyied-blog-container') || document.getElementById('certifyied-blog-feed');
+      if (!listContainer) {
+        setupListContainer(container);
+      }
+    }
+  }
+
+  function checkAndRender() {
+    const listContainers = document.querySelectorAll('#certifyied-blog-container, #certifyied-blog-feed');
+    listContainers.forEach(setupListContainer);
+
+    const postContainers = document.querySelectorAll('#certifyied-blog-post, #certifyied-blog-reader');
+    postContainers.forEach(setupPostContainer);
   }
 
   // Initial execution
@@ -634,10 +732,12 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
     checkAndRender();
   }
 
-  // MutationObserver to watch for dynamically added elements (e.g. SPAs like React)
+  // Debounced MutationObserver for dynamic frameworks (React, Vue, SPAs)
   if (typeof MutationObserver !== 'undefined') {
-    const observer = new MutationObserver(function(mutations) {
-      checkAndRender();
+    let debounceTimer = null;
+    const observer = new MutationObserver(function() {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(checkAndRender, 100);
     });
     observer.observe(document.body, { childList: true, subtree: true });
   }
