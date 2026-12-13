@@ -2234,7 +2234,8 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
       
       <div id="email-step">
         <label style="color: #0f172a;"> Email</label>
-        <input type="email" id="auth-email" placeholder="email@example.com" style="margin-top: 6px; margin-bottom: 20px; background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1;">
+        <input type="email" id="auth-email" placeholder="email@example.com" style="margin-top: 6px; margin-bottom: 16px; background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1;">
+        <div id="portal-turnstile-container" style="display:flex; justify-content:center; margin-bottom: 12px;"></div>
         <button class="btn" style="width: 100%;" onclick="sendMagicLink()">Get Login Link</button>
       </div>
     </div>
@@ -2734,6 +2735,42 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
       }
     }
 
+    let portalTurnstileToken = null;
+    let portalTurnstileWidgetId = null;
+
+    (async function initPortalTurnstile() {
+      try {
+        const res = await fetch(baseUrl + "/auth/turnstile-config");
+        if (!res.ok) return;
+        const cfg = await res.json();
+        if (!cfg || !cfg.enabled || !cfg.siteKey) return;
+
+        const renderTs = () => {
+          const el = document.getElementById('portal-turnstile-container');
+          if (!el || !window.turnstile) return;
+          portalTurnstileWidgetId = window.turnstile.render(el, {
+            sitekey: cfg.siteKey,
+            appearance: 'interaction-only',
+            theme: 'light',
+            callback: (t) => { portalTurnstileToken = t; },
+            'expired-callback': () => { portalTurnstileToken = null; },
+            'error-callback': () => { portalTurnstileToken = null; }
+          });
+        };
+
+        if (window.turnstile) {
+          renderTs();
+        } else {
+          const s = document.createElement('script');
+          s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+          s.async = true;
+          s.defer = true;
+          s.onload = renderTs;
+          document.head.appendChild(s);
+        }
+      } catch (e) {}
+    })();
+
     async function sendMagicLink() {
       const email = document.getElementById('auth-email').value;
       if (!email) return showToast("Email is required!", "error");
@@ -2747,7 +2784,12 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
         const res = await fetch(baseUrl + "/auth/send-magic-link", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: email.trim(), redirectUrl, portalType: 'blog_admin' })
+          body: JSON.stringify({
+            email: email.trim(),
+            redirectUrl,
+            portalType: 'blog_admin',
+            turnstileToken: portalTurnstileToken || undefined
+          })
         });
         const data = await res.json();
 
@@ -2755,6 +2797,10 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
           showToast("✅ Secure login link sent! Please check your email inbox.", "success");
         } else {
           showToast(data.error || "Failed to send login link.", "error");
+          if (portalTurnstileWidgetId !== null && window.turnstile) {
+            try { window.turnstile.reset(portalTurnstileWidgetId); } catch (e) {}
+            portalTurnstileToken = null;
+          }
         }
       } catch (e) {
         showToast("Network error: " + e.message, "error");

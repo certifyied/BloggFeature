@@ -41,6 +41,32 @@ export function isAllowedRedirectUrl(rawUrl, requestOrigin = '') {
   }
 }
 
+async function verifyTurnstileToken(env, token, remoteIp) {
+  if (!env.TURNSTILE_SECRET_KEY) return { success: true, skipped: true };
+  if (!token || typeof token !== 'string') {
+    return { success: false, error: 'Human verification is required. Please wait a moment and try again.' };
+  }
+  try {
+    const formData = new URLSearchParams();
+    formData.append('secret', env.TURNSTILE_SECRET_KEY);
+    formData.append('response', token.trim());
+    if (remoteIp) formData.append('remoteip', remoteIp);
+
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: formData.toString(),
+    });
+    const data = await res.json();
+    if (!data.success) {
+      return { success: false, error: 'Human verification failed. Please complete the check and try again.' };
+    }
+    return { success: true };
+  } catch (e) {
+    return { success: false, error: 'Unable to verify human challenge. Please try again.' };
+  }
+}
+
 // Helper for JWT signing and verification using Web Crypto API via 'jose'
 export async function signJWT(env, payload) {
   const secretStr = env.JWT_SECRET || 'fallback-secret-for-dev-only';
@@ -228,6 +254,18 @@ export async function sendMagicLinkEmail(env, email, magicLink, portalInfo = {})
 export async function handleAuthRequest(request, env, ctx, path, method, supabaseAdmin, corsHeaders, logAction) {
   const cleanPath = path.startsWith('/adminApiBlog') ? path.replace('/adminApiBlog', '') : path;
 
+  // GET Turnstile Public Config
+  if ((cleanPath === '/auth/turnstile-config' || path === '/adminApiBlog/auth/turnstile-config') && method === 'GET') {
+    const enabled = Boolean(env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY);
+    return new Response(JSON.stringify({
+      enabled,
+      siteKey: enabled ? env.TURNSTILE_SITE_KEY : null,
+    }), {
+      status: 200,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+
   // POST Send Magic Link
   if ((cleanPath === '/auth/send-magic-link' || path === '/adminApiBlog/auth/send-magic-link') && method === 'POST') {
     try {
@@ -235,10 +273,20 @@ export async function handleAuthRequest(request, env, ctx, path, method, supabas
       const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
       const redirectUrl = typeof body?.redirectUrl === 'string' ? body.redirectUrl.trim() : '';
       const portalType = typeof body?.portalType === 'string' ? body.portalType.trim() : '';
+      const turnstileToken = body?.turnstileToken || body?.['cf-turnstile-response'] || '';
 
       if (!email || !redirectUrl) {
         return new Response(JSON.stringify({ error: "Email and redirectUrl are required." }), { 
           status: 400, 
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        });
+      }
+
+      const turnstileRes = await verifyTurnstileToken(env, turnstileToken, request.headers.get('CF-Connecting-IP') || '');
+      if (!turnstileRes.success) {
+        await logAction(supabaseAdmin, email, 'magic_link_turnstile_failed', { email }, request.headers.get('CF-Connecting-IP') || '');
+        return new Response(JSON.stringify({ error: turnstileRes.error }), {
+          status: 403,
           headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         });
       }
@@ -493,9 +541,16 @@ export async function handleAuthRequest(request, env, ctx, path, method, supabas
   // POST Send OTP (LEGACY FALLBACK)
   if ((cleanPath === '/auth/send-otp' || path === '/adminApiBlog/auth/send-otp') && method === 'POST') {
     try {
-      const { email } = await request.json();
-      if (!email) {
-        return new Response(JSON.stringify({ error: "Email is required." }), { status: 400, headers: corsHeaders });
+      const body = await request.json();
+      const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const turnstileToken = body?.turnstileToken || body?.['cf-turnstile-response'] || '';
+      if (!email || !isValidEmail(email)) {
+        return new Response(JSON.stringify({ error: "Valid email is required." }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+      }
+
+      const turnstileRes = await verifyTurnstileToken(env, turnstileToken, request.headers.get('CF-Connecting-IP') || '');
+      if (!turnstileRes.success) {
+        return new Response(JSON.stringify({ error: turnstileRes.error }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
 
       let isAuthorized = false;
