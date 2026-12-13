@@ -2254,13 +2254,17 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
         </div>
         
         <div class="card dev-only" style="margin-bottom: 25px;">
-          <h3>Provision New Blog Client</h3>
-          <p style="margin-top: 5px; margin-bottom: 10px; font-size: 13px;">Authorizes a new client user to log in and manage stories for a specific parent project location.</p>
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+            <div>
+              <h3>Add Blogger Access to a Project</h3>
+              <p style="margin-top: 5px; margin-bottom: 0; font-size: 13px; color: var(--muted);">Authorize an email to log in and manage blogs for an existing project, or create a new client project.</p>
+            </div>
+            <button class="btn" onclick="openCreateProjectModal()" style="height: 38px; padding: 0 14px; font-size: 13px; white-space: nowrap;">+ New Client Project</button>
+          </div>
           <div class="flex-group" style="margin-top: 15px; display: flex; flex-direction: column; gap: 10px;">
             <label style="font-size:12px; font-weight:600;">Select Project *</label>
             <div style="display: flex; gap: 8px;">
               <select id="new-client-project-id" style="padding:10px; border-radius:8px; border:1px solid var(--border); background: #fff; flex: 1; height: 42px;"></select>
-              <button class="btn btn-secondary" onclick="openCreateProjectModal()" style="height: 42px; padding: 0 12px; font-size: 13px; display: flex; align-items: center; white-space: nowrap;">+ Create Project</button>
             </div>
             
             <label style="font-size:12px; font-weight:600; margin-top:5px;">Blogger Name</label>
@@ -2273,18 +2277,21 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
           </div>
         </div>
 
-        <h3 style="margin-bottom: 15px;">Your Blog Clients</h3>
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 15px;">
+          <h3 style="margin: 0;">Client Projects &amp; Bloggers <span id="projects-count" style="font-size: 13px; font-weight: 500; color: var(--muted);"></span></h3>
+          <input type="search" id="projects-search" placeholder="Search project, email, phone, or website..." oninput="renderProjects()" style="padding: 9px 14px; border-radius: 8px; border: 1px solid var(--border); min-width: 260px; flex: 1; max-width: 360px; font-size: 13px; outline: none;">
+        </div>
         <div class="blog-table-container">
           <table class="blog-table">
             <thead>
               <tr>
-                <th>Blogger</th>
-                <th>Project / Domain</th>
+                <th>Project / Client Details</th>
+                <th>Authorized Bloggers</th>
                 <th style="text-align: right;">Actions</th>
               </tr>
             </thead>
             <tbody id="projects-list">
-              <!-- Blog Clients load here -->
+              <!-- Projects & Blog Clients load here -->
             </tbody>
           </table>
         </div>
@@ -2938,11 +2945,13 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
           return logout();
         }
         const projData = await projRes.json();
-        projectsCache = projData.projects || [];
+        projectsCache = (projData.projects || []).slice().sort((a, b) =>
+          (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' })
+        );
         
         const selectBox = document.getElementById('new-client-project-id');
         if (selectBox) {
-          selectBox.innerHTML = '<option value="">-- Choose Project Parent --</option>';
+          selectBox.innerHTML = '<option value="">-- Choose Project --</option>';
           projectsCache.forEach(p => {
             const opt = document.createElement('option');
             opt.value = p.id;
@@ -2965,33 +2974,106 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
 
     function renderProjects() {
       const listEl = document.getElementById('projects-list');
+      const countEl = document.getElementById('projects-count');
+      const searchInput = document.getElementById('projects-search');
+      const query = searchInput ? searchInput.value.trim().toLowerCase() : '';
       listEl.innerHTML = '';
-      if (blogClientsCache.length === 0) {
-        listEl.innerHTML = '<tr><td colspan="3" style="text-align:center;">No blog clients found.</td></tr>';
+
+      // Group blog clients by project_id
+      const clientsByProject = {};
+      blogClientsCache.forEach(bc => {
+        if (!clientsByProject[bc.project_id]) clientsByProject[bc.project_id] = [];
+        clientsByProject[bc.project_id].push(bc);
+      });
+
+      // Sort all projects alphabetically and filter by search query
+      const sortedProjects = projectsCache.slice().sort((a, b) =>
+        (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' })
+      );
+
+      const filtered = sortedProjects.filter(p => {
+        if (!query) return true;
+        const linkedClients = clientsByProject[p.id] || [];
+        const haystack = [
+          p.name || '',
+          p.base_url || '',
+          p.contact_email || '',
+          p.contact_phone || '',
+          ...linkedClients.map(c => (c.name || '') + ' ' + (c.email || ''))
+        ].join(' ').toLowerCase();
+        return haystack.includes(query);
+      });
+
+      if (countEl) {
+        countEl.innerText = '(' + filtered.length + (query ? ' of ' + sortedProjects.length : '') + ')';
+      }
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = '<tr><td colspan="3" style="text-align:center;">No matching projects or clients found.</td></tr>';
         return;
       }
-      blogClientsCache.forEach(bc => {
+
+      const payload = getPayload();
+      const role = payload ? payload.role : 'blogger';
+      const isAdminOrDev = role === 'admin' || role === 'developer';
+
+      filtered.forEach(p => {
         const tr = document.createElement('tr');
-        
-        const tdTitle = document.createElement('td');
-        tdTitle.style.fontWeight = '600';
-        tdTitle.innerHTML = '<div>' + (bc.name || 'Blogger') + '</div><div style="font-size: 11px; color: var(--muted); font-family: monospace; font-weight: normal; margin-top:2px;">' + bc.email + '</div>';
-        
-        const tdId = document.createElement('td');
-        tdId.style.fontSize = '13px';
-        const projectParentName = bc.projects ? bc.projects.name : 'Unknown parent project';
-        let projectMetaHtml = '<div>' + projectParentName + '</div>';
-        if (bc.projects) {
-          const metaParts = [];
-          if (bc.projects.base_url) metaParts.push(bc.projects.base_url);
-          if (bc.projects.contact_email) metaParts.push(bc.projects.contact_email);
-          if (bc.projects.contact_phone) metaParts.push(bc.projects.contact_phone);
-          if (metaParts.length > 0) {
-            projectMetaHtml += '<div style="font-size: 11px; color: var(--muted); font-weight: normal; margin-top:2px;">' + metaParts.join(' • ') + '</div>';
-          }
+        const linkedClients = (clientsByProject[p.id] || []).slice().sort((a, b) =>
+          (a.name || a.email || '').localeCompare(b.name || b.email || '', undefined, { sensitivity: 'base' })
+        );
+
+        // Column 1: Project / Client Details
+        const tdProject = document.createElement('td');
+        tdProject.style.fontWeight = '600';
+        const titleDiv = document.createElement('div');
+        titleDiv.innerText = p.name || 'Untitled Project';
+        tdProject.appendChild(titleDiv);
+
+        const metaParts = [];
+        if (p.base_url) metaParts.push(p.base_url);
+        if (p.contact_email) metaParts.push(p.contact_email);
+        if (p.contact_phone) metaParts.push(p.contact_phone);
+        if (metaParts.length > 0) {
+          const metaDiv = document.createElement('div');
+          metaDiv.style.cssText = 'font-size: 11px; color: var(--muted); font-weight: normal; margin-top: 3px; word-break: break-word;';
+          metaDiv.innerText = metaParts.join(' • ');
+          tdProject.appendChild(metaDiv);
         }
-        tdId.innerHTML = projectMetaHtml;
-        
+
+        // Column 2: Authorized Bloggers
+        const tdBloggers = document.createElement('td');
+        tdBloggers.style.fontSize = '13px';
+        if (linkedClients.length === 0) {
+          const emptySpan = document.createElement('span');
+          emptySpan.style.cssText = 'font-size: 12px; color: var(--muted); font-style: italic;';
+          emptySpan.innerText = 'No blogger login linked';
+          tdBloggers.appendChild(emptySpan);
+        } else {
+          const wrap = document.createElement('div');
+          wrap.style.cssText = 'display: flex; flex-direction: column; gap: 4px;';
+          linkedClients.forEach(bc => {
+            const row = document.createElement('div');
+            row.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;';
+            const label = document.createElement('span');
+            label.innerText = (bc.name ? bc.name + ' (' + bc.email + ')' : bc.email);
+            label.style.cssText = 'font-size: 12px;';
+            row.appendChild(label);
+
+            if (isAdminOrDev) {
+              const rmBtn = document.createElement('button');
+              rmBtn.innerText = '×';
+              rmBtn.title = 'Remove blogger access';
+              rmBtn.style.cssText = 'border: none; background: #fee2e2; color: #dc2626; border-radius: 4px; padding: 0 6px; font-size: 12px; cursor: pointer; line-height: 18px;';
+              rmBtn.onclick = () => deleteBlogClient(bc.id);
+              row.appendChild(rmBtn);
+            }
+            wrap.appendChild(row);
+          });
+          tdBloggers.appendChild(wrap);
+        }
+
+        // Column 3: Actions
         const tdActions = document.createElement('td');
         tdActions.style.textAlign = 'right';
         
@@ -3004,36 +3086,23 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
         manageBtn.style.padding = '6px 12px';
         manageBtn.style.fontSize = '12px';
         manageBtn.innerText = 'Manage Blogs';
-        manageBtn.onclick = () => viewProject(bc.project_id, projectParentName);
-        
+        manageBtn.onclick = () => viewProject(p.id, p.name);
         btnGroup.appendChild(manageBtn);
 
-        const payload = getPayload();
-        const role = payload ? payload.role : 'blogger';
-        if (role === 'admin' || role === 'developer') {
-          if (bc.projects) {
-            const editBtn = document.createElement('button');
-            editBtn.className = 'btn btn-secondary';
-            editBtn.style.padding = '6px 12px';
-            editBtn.style.fontSize = '12px';
-            editBtn.innerText = 'Edit Details';
-            editBtn.onclick = () => openEditProjectModal(bc.projects);
-            btnGroup.appendChild(editBtn);
-          }
-
-          const deleteBtn = document.createElement('button');
-          deleteBtn.className = 'btn btn-danger';
-          deleteBtn.style.padding = '6px 12px';
-          deleteBtn.style.fontSize = '12px';
-          deleteBtn.innerText = 'Delete';
-          deleteBtn.onclick = () => deleteBlogClient(bc.id);
-          btnGroup.appendChild(deleteBtn);
+        if (isAdminOrDev) {
+          const editBtn = document.createElement('button');
+          editBtn.className = 'btn btn-secondary';
+          editBtn.style.padding = '6px 12px';
+          editBtn.style.fontSize = '12px';
+          editBtn.innerText = 'Edit Details';
+          editBtn.onclick = () => openEditProjectModal(p);
+          btnGroup.appendChild(editBtn);
         }
         
         tdActions.appendChild(btnGroup);
         
-        tr.appendChild(tdTitle);
-        tr.appendChild(tdId);
+        tr.appendChild(tdProject);
+        tr.appendChild(tdBloggers);
         tr.appendChild(tdActions);
         
         listEl.appendChild(tr);
