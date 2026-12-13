@@ -2384,9 +2384,12 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
           </button>
         </div>
 
-        <div style="margin-bottom: 25px;">
-          <h2 id="detail-project-name" style="font-size: 28px;">Project Details</h2>
-          <p id="detail-project-id" style="display: none;"></p>
+        <div style="margin-bottom: 25px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+          <div>
+            <h2 id="detail-project-name" style="font-size: 28px;">Project Details</h2>
+            <p id="detail-project-id" style="display: none;"></p>
+          </div>
+          <button class="btn btn-secondary dev-only" onclick="editCurrentProject()" style="padding: 8px 14px; font-size: 13px;">✏️ Edit Details</button>
         </div>
 
         <h3 style="margin-bottom: 15px; margin-top: 20px;">Published Stories</h3>
@@ -3085,7 +3088,7 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
         manageBtn.className = 'btn';
         manageBtn.style.padding = '6px 12px';
         manageBtn.style.fontSize = '12px';
-        manageBtn.innerText = 'Manage Blogs';
+        manageBtn.innerText = 'Manage';
         manageBtn.onclick = () => viewProject(p.id, p.name);
         btnGroup.appendChild(manageBtn);
 
@@ -3094,7 +3097,7 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
           editBtn.className = 'btn btn-secondary';
           editBtn.style.padding = '6px 12px';
           editBtn.style.fontSize = '12px';
-          editBtn.innerText = 'Edit Details';
+          editBtn.innerText = 'Edit';
           editBtn.onclick = () => openEditProjectModal(p);
           btnGroup.appendChild(editBtn);
         }
@@ -3152,6 +3155,15 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
       document.getElementById('modal-project-phone').value = '';
     }
 
+    function editCurrentProject() {
+      const proj = projectsCache.find(p => p.id === selectedProjectId);
+      if (proj) {
+        openEditProjectModal(proj);
+      } else {
+        showToast("Project details not loaded yet.");
+      }
+    }
+
     function openEditProjectModal(project) {
       editingProjectId = project.id;
       document.getElementById('modal-project-title').innerText = 'Edit Client Project Details';
@@ -3199,6 +3211,10 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
           closeCreateProjectModal();
           
           await loadProjects();
+          if (isEdit && typeof selectedProjectId !== 'undefined' && selectedProjectId === (data.id || editingProjectId)) {
+            const detailNameEl = document.getElementById('detail-project-name');
+            if (detailNameEl) detailNameEl.innerText = data.name || name;
+          }
           if (!isEdit && data.id) {
             document.getElementById('new-client-project-id').value = data.id;
           }
