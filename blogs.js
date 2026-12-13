@@ -1192,7 +1192,7 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
         if (payload.projectId) {
           return new Response(JSON.stringify({ error: "Access denied. Restricted users cannot create projects." }), { status: 403, headers: corsHeaders });
         }
-        const { name, url: targetUrl, contact_email } = await request.json();
+        const { name, url: targetUrl, contact_email, contact_phone } = await request.json();
         if (!name) {
           return new Response(JSON.stringify({ error: "Project name is required" }), { status: 400, headers: corsHeaders });
         }
@@ -1205,12 +1205,24 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
         if (contact_email) {
           insertPayload.contact_email = contact_email.toLowerCase();
         }
+        if (contact_phone) {
+          insertPayload.contact_phone = contact_phone;
+        }
 
-        const { data, error } = await supabaseAdmin
+        let { data, error } = await supabaseAdmin
           .from('projects')
           .insert(insertPayload)
           .select()
           .single();
+
+        if (error && error.message && error.message.includes('contact_phone')) {
+          delete insertPayload.contact_phone;
+          ({ data, error } = await supabaseAdmin
+            .from('projects')
+            .insert(insertPayload)
+            .select()
+            .single());
+        }
 
         if (error) {
           return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: corsHeaders });
@@ -1241,7 +1253,7 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
     if (path === '/adminApiBlog/api/blog-clients') {
       if (!payload) return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: corsHeaders });
       if (request.method === 'GET') {
-        let query = supabaseAdmin.from('blog_clients').select('*, projects(name)');
+        let query = supabaseAdmin.from('blog_clients').select('*, projects(*)');
         if (payload.projectId) {
           query = query.eq('project_id', payload.projectId);
         }
@@ -1301,9 +1313,51 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
       return new Response(JSON.stringify({ success: true }), { status: 200, headers: corsHeaders });
     }
 
+    // Update Project
+    const projectUpdateMatch = path.match(/^\/adminApiBlog\/api\/projects\/([a-zA-Z0-9_-]+)$/);
+    if (projectUpdateMatch && (request.method === 'PATCH' || request.method === 'PUT')) {
+      if (!payload) return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: corsHeaders });
+      if (payload.projectId) {
+        return new Response(JSON.stringify({ error: "Access denied. Restricted users cannot update projects." }), { status: 403, headers: corsHeaders });
+      }
+      const { name, url: targetUrl, contact_email, contact_phone } = await request.json();
+      const updatePayload = {};
+      if (name !== undefined) updatePayload.name = name;
+      if (targetUrl !== undefined) updatePayload.base_url = targetUrl || null;
+      if (contact_email !== undefined) updatePayload.contact_email = contact_email ? contact_email.toLowerCase() : null;
+      if (contact_phone !== undefined) updatePayload.contact_phone = contact_phone || null;
+
+      let { data, error } = await supabaseAdmin
+        .from('projects')
+        .update(updatePayload)
+        .eq('id', projectUpdateMatch[1])
+        .select()
+        .single();
+
+      if (error && error.message && error.message.includes('contact_phone')) {
+        delete updatePayload.contact_phone;
+        ({ data, error } = await supabaseAdmin
+          .from('projects')
+          .update(updatePayload)
+          .eq('id', projectUpdateMatch[1])
+          .select()
+          .single());
+      }
+
+      if (error) {
+        return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: corsHeaders });
+      }
+      await logAction(supabaseAdmin, payload.email, 'project_updated', { id: projectUpdateMatch[1], ...updatePayload }, request.headers.get('CF-Connecting-IP') || '');
+      return new Response(JSON.stringify(data), {
+        status: 200,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     // Delete Project
     const projectDeleteMatch = path.match(/^\/adminApiBlog\/api\/projects\/([a-zA-Z0-9_-]+)$/);
     if (projectDeleteMatch && request.method === 'DELETE') {
+      if (!payload) return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: corsHeaders });
       if (payload.projectId) {
         return new Response(JSON.stringify({ error: "Access denied. Restricted users cannot delete projects." }), { status: 403, headers: corsHeaders });
       }
@@ -2524,7 +2578,7 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
   <div id="create-project-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(15, 23, 42, 0.6); align-items: center; justify-content: center; z-index: 9999; backdrop-filter: blur(4px);">
     <div style="background: var(--card-bg); border-radius: 16px; width: 100%; max-width: 480px; padding: 30px; box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1); position: relative; border: 1px solid var(--border);">
       <button onclick="closeCreateProjectModal()" style="position: absolute; top: 20px; right: 20px; border: none; background: none; font-size: 20px; color: var(--muted); cursor: pointer;">✕</button>
-      <h3 style="margin-bottom: 20px; font-size: 18px; font-weight: 600; color: var(--text);">Provision New Client Project</h3>
+      <h3 id="modal-project-title" style="margin-bottom: 20px; font-size: 18px; font-weight: 600; color: var(--text);">Provision New Client Project</h3>
       
       <div style="display: flex; flex-direction: column; gap: 15px;">
         <div>
@@ -2541,10 +2595,15 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
           <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 5px; color: var(--text);">Contact Email</label>
           <input type="email" id="modal-project-email" placeholder="e.g. contact@acme.com" style="width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--border); outline: none;">
         </div>
+
+        <div>
+          <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 5px; color: var(--text);">Contact Phone</label>
+          <input type="tel" id="modal-project-phone" placeholder="e.g. +91 98765 43210" style="width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--border); outline: none;">
+        </div>
         
         <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 15px;">
           <button class="btn btn-secondary" onclick="closeCreateProjectModal()" style="background: #e2e8f0; color: #475569; padding: 10px 20px; border-radius: 8px; border: none; font-weight: 500; cursor: pointer;">Cancel</button>
-          <button class="btn" onclick="submitCreateProjectModal()" style="padding: 10px 20px; border-radius: 8px; border: none; font-weight: 500; cursor: pointer;">Create Project</button>
+          <button id="modal-project-submit-btn" class="btn" onclick="submitCreateProjectModal()" style="padding: 10px 20px; border-radius: 8px; border: none; font-weight: 500; cursor: pointer;">Create Project</button>
         </div>
       </div>
     </div>
@@ -2921,7 +2980,17 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
         const tdId = document.createElement('td');
         tdId.style.fontSize = '13px';
         const projectParentName = bc.projects ? bc.projects.name : 'Unknown parent project';
-        tdId.innerText = projectParentName;
+        let projectMetaHtml = '<div>' + projectParentName + '</div>';
+        if (bc.projects) {
+          const metaParts = [];
+          if (bc.projects.base_url) metaParts.push(bc.projects.base_url);
+          if (bc.projects.contact_email) metaParts.push(bc.projects.contact_email);
+          if (bc.projects.contact_phone) metaParts.push(bc.projects.contact_phone);
+          if (metaParts.length > 0) {
+            projectMetaHtml += '<div style="font-size: 11px; color: var(--muted); font-weight: normal; margin-top:2px;">' + metaParts.join(' • ') + '</div>';
+          }
+        }
+        tdId.innerHTML = projectMetaHtml;
         
         const tdActions = document.createElement('td');
         tdActions.style.textAlign = 'right';
@@ -2942,6 +3011,16 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
         const payload = getPayload();
         const role = payload ? payload.role : 'blogger';
         if (role === 'admin' || role === 'developer') {
+          if (bc.projects) {
+            const editBtn = document.createElement('button');
+            editBtn.className = 'btn btn-secondary';
+            editBtn.style.padding = '6px 12px';
+            editBtn.style.fontSize = '12px';
+            editBtn.innerText = 'Edit Details';
+            editBtn.onclick = () => openEditProjectModal(bc.projects);
+            btnGroup.appendChild(editBtn);
+          }
+
           const deleteBtn = document.createElement('button');
           deleteBtn.className = 'btn btn-danger';
           deleteBtn.style.padding = '6px 12px';
@@ -2991,14 +3070,32 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
       }
     }
 
+    let editingProjectId = null;
+
     function openCreateProjectModal() {
+      editingProjectId = null;
+      document.getElementById('modal-project-title').innerText = 'Provision New Client Project';
+      document.getElementById('modal-project-submit-btn').innerText = 'Create Project';
       document.getElementById('create-project-modal').style.setProperty('display', 'flex', 'important');
       document.getElementById('modal-project-name').value = '';
       document.getElementById('modal-project-url').value = '';
       document.getElementById('modal-project-email').value = '';
+      document.getElementById('modal-project-phone').value = '';
+    }
+
+    function openEditProjectModal(project) {
+      editingProjectId = project.id;
+      document.getElementById('modal-project-title').innerText = 'Edit Client Project Details';
+      document.getElementById('modal-project-submit-btn').innerText = 'Save Changes';
+      document.getElementById('create-project-modal').style.setProperty('display', 'flex', 'important');
+      document.getElementById('modal-project-name').value = project.name || '';
+      document.getElementById('modal-project-url').value = project.base_url || '';
+      document.getElementById('modal-project-email').value = project.contact_email || '';
+      document.getElementById('modal-project-phone').value = project.contact_phone || '';
     }
 
     function closeCreateProjectModal() {
+      editingProjectId = null;
       document.getElementById('create-project-modal').style.setProperty('display', 'none', 'important');
     }
 
@@ -3006,34 +3103,41 @@ export async function handleBlogRequest(request, env, ctx, path, method, url, pa
       const name = document.getElementById('modal-project-name').value.trim();
       const urlVal = document.getElementById('modal-project-url').value.trim();
       const email = document.getElementById('modal-project-email').value.trim();
+      const phone = document.getElementById('modal-project-phone').value.trim();
 
       if (!name) {
         showToast("Project Name is required!");
         return;
       }
 
+      const isEdit = Boolean(editingProjectId);
+      const endpoint = isEdit ? (baseUrl + "/api/projects/" + editingProjectId) : (baseUrl + "/api/projects");
+      const method = isEdit ? "PATCH" : "POST";
+
       try {
-        const res = await fetch(baseUrl + "/api/projects", {
-          method: "POST",
+        const res = await fetch(endpoint, {
+          method: method,
           headers: {
             "Content-Type": "application/json",
             "Authorization": "Bearer " + token
           },
-          body: JSON.stringify({ name, url: urlVal, contact_email: email })
+          body: JSON.stringify({ name, url: urlVal, contact_email: email, contact_phone: phone })
         });
 
         const data = await res.json();
         if (res.ok) {
-          showToast("Project created successfully!");
+          showToast(isEdit ? "Project updated successfully!" : "Project created successfully!");
           closeCreateProjectModal();
           
           await loadProjects();
-          document.getElementById('new-client-project-id').value = data.id;
+          if (!isEdit && data.id) {
+            document.getElementById('new-client-project-id').value = data.id;
+          }
         } else {
-          showToast(data.error || "Failed to create project");
+          showToast(data.error || (isEdit ? "Failed to update project" : "Failed to create project"));
         }
       } catch (e) {
-        showToast("Error creating project: " + e.message);
+        showToast((isEdit ? "Error updating project: " : "Error creating project: ") + e.message);
       }
     }
 
