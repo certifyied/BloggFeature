@@ -352,6 +352,16 @@ ${dummyJSON}`;
 
 
 // Router handler for reviews endpoints
+function escapeHtml(str) {
+  if (typeof str !== 'string') return '';
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export async function handleReviewRequest(request, env, ctx, path, method, url, payload, supabaseAdmin, corsHeaders, logAction) {
   
   // ==========================================
@@ -511,24 +521,24 @@ export async function handleReviewRequest(request, env, ctx, path, method, url, 
                     <div style="font-family: sans-serif; padding: 24px; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; background-color: #ffffff;">
                       <h2 style="color: #e11d48; margin-top: 0;">Negative Customer Feedback</h2>
                       <p style="font-size: 16px; color: #334155;">
-                        A customer has submitted a <strong>${rating}-star</strong> rating for <strong>${client.name}</strong>. Below are the details:
+                        A customer has submitted a <strong>${escapeHtml(String(rating))}-star</strong> rating for <strong>${escapeHtml(client.name)}</strong>. Below are the details:
                       </p>
                       
                       <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 16px; margin: 20px 0;">
                         <table style="width: 100%; border-collapse: collapse;">
                           <tr>
                             <td style="padding: 4px 0; font-weight: 600; width: 120px;">Customer Name:</td>
-                            <td style="padding: 4px 0;">${reviewer_name || 'Anonymous'}</td>
+                            <td style="padding: 4px 0;">${escapeHtml(reviewer_name || 'Anonymous')}</td>
                           </tr>
                           <tr>
                             <td style="padding: 4px 0; font-weight: 600;">Email:</td>
-                            <td style="padding: 4px 0;">${reviewer_email || 'Not provided'}</td>
+                            <td style="padding: 4px 0;">${escapeHtml(reviewer_email || 'Not provided')}</td>
                           </tr>
                           <tr>
                             <td style="padding: 4px 0; font-weight: 600;">Rating:</td>
-                            <td style="padding: 4px 0; color: #f59e0b;">${'★'.repeat(rating)}${'☆'.repeat(5 - rating)} (${rating}/5)</td>
+                            <td style="padding: 4px 0; color: #f59e0b;">${'★'.repeat(rating)}${'☆'.repeat(5 - rating)} (${escapeHtml(String(rating))}/5)</td>
                           </tr>
-                          ${comment ? `<tr><td style="padding: 4px 0; font-weight: 600;">Comment:</td><td style="padding: 4px 0;">"${comment}"</td></tr>` : ''}
+                          ${comment ? `<tr><td style="padding: 4px 0; font-weight: 600;">Comment:</td><td style="padding: 4px 0;">"${escapeHtml(comment)}"</td></tr>` : ''}
                         </table>
                       </div>
                     </div>
@@ -1031,7 +1041,7 @@ export async function handleReviewRequest(request, env, ctx, path, method, url, 
           logo_url
         };
 
-        if (email) {
+        if (email && isAdmin) {
           updateFields.email = email.toLowerCase();
         }
         if (industry !== undefined) {

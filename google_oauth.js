@@ -3,6 +3,8 @@
  * Handles secure Google OAuth flow for review_clients to enable auto-reviews and replies.
  */
 
+import { isAllowedRedirectUrl } from './auth.js';
+
 // Helper to exchange code for tokens
 async function exchangeCodeForTokens(code, env) {
   const params = new URLSearchParams({
@@ -112,7 +114,8 @@ export async function handleGoogleOauthRequest(request, env, ctx, path, method, 
   if (path === '/adminApiBlog/auth/google' && method === 'GET') {
     let clientId = url.searchParams.get('clientId') || 'login';
     if (clientId === 'null') clientId = 'login';
-    const redirectUrl = url.searchParams.get('redirectUrl') || '';
+    const rawRedirectUrl = url.searchParams.get('redirectUrl') || '';
+    const redirectUrl = isAllowedRedirectUrl(rawRedirectUrl, request.url) ? rawRedirectUrl : '';
     const stateStr = redirectUrl ? `${clientId}|${redirectUrl}` : clientId;
 
     // Direct user to Google OAuth screen including email scopes
@@ -242,7 +245,8 @@ export async function handleGoogleOauthRequest(request, env, ctx, path, method, 
       }
 
       // Redirect client back to the front-end dashboard
-      let dashboardUrl = customRedirectUrl || `https://www.reviewmanager.in/dashboard`;
+      const safeCustomRedirect = isAllowedRedirectUrl(customRedirectUrl, request.url) ? customRedirectUrl : '';
+      let dashboardUrl = safeCustomRedirect || `https://www.reviewmanager.in/dashboard`;
       try {
         const finalUrl = new URL(dashboardUrl);
         finalUrl.searchParams.set('clientId', targetClientId);

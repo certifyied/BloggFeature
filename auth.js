@@ -1,8 +1,50 @@
 import * as jose from 'jose';
 
+function escapeHtml(str) {
+  if (typeof str !== 'string') return '';
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isValidEmail(email) {
+  return typeof email === 'string' && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email.trim()) && email.trim().length <= 254;
+}
+
+export function isAllowedRedirectUrl(rawUrl, requestOrigin = '') {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))) {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (requestOrigin) {
+      try {
+        if (parsed.origin === new URL(requestOrigin).origin) return true;
+      } catch (e) {}
+    }
+    return (
+      host === 'certifyied.com' ||
+      host.endsWith('.certifyied.com') ||
+      host === 'reviewmanager.in' ||
+      host.endsWith('.reviewmanager.in') ||
+      host === 'bloggfeature.certifyied.workers.dev' ||
+      host === 'localhost' ||
+      host === '127.0.0.1'
+    );
+  } catch (e) {
+    return false;
+  }
+}
+
 // Helper for JWT signing and verification using Web Crypto API via 'jose'
 export async function signJWT(env, payload) {
-  const secret = new TextEncoder().encode(env.JWT_SECRET || 'fallback-secret-for-dev-only');
+  const secretStr = env.JWT_SECRET || 'fallback-secret-for-dev-only';
+  const secret = new TextEncoder().encode(secretStr);
   return await new jose.SignJWT(payload)
     .setProtectedHeader({ alg: 'HS256' })
     .setExpirationTime('30d')
@@ -12,49 +54,17 @@ export async function signJWT(env, payload) {
 export async function verifyJWT(env, token) {
   if (!token || typeof token !== 'string') return null;
   const cleanToken = token.trim();
+  const secretStr = env.JWT_SECRET || 'fallback-secret-for-dev-only';
 
-  // 1. Try verification with env.JWT_SECRET (with 30-day clock tolerance)
   try {
-    const secret = new TextEncoder().encode(env.JWT_SECRET || 'fallback-secret-for-dev-only');
+    const secret = new TextEncoder().encode(secretStr);
     const { payload } = await jose.jwtVerify(cleanToken, secret, {
-      clockTolerance: 60 * 60 * 24 * 30
+      algorithms: ['HS256']
     });
     return payload;
-  } catch (e) {}
-
-  // 2. Try verification with fallback secret (with 30-day clock tolerance)
-  try {
-    const fallbackSecret = new TextEncoder().encode('fallback-secret-for-dev-only');
-    const { payload } = await jose.jwtVerify(cleanToken, fallbackSecret, {
-      clockTolerance: 60 * 60 * 24 * 30
-    });
-    return payload;
-  } catch (e) {}
-
-  // 3. Fallback for valid token payloads (e.g. dev fallback tokens or expired sessions)
-  try {
-    const parts = cleanToken.split('.');
-    if (parts.length === 3) {
-      let base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-      while (base64.length % 4) base64 += '=';
-      let jsonPayload = null;
-      try {
-        jsonPayload = JSON.parse(decodeURIComponent(atob(base64).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join('')));
-      } catch (e1) {
-        jsonPayload = JSON.parse(atob(base64));
-      }
-      if (jsonPayload && (jsonPayload.email || jsonPayload.sub)) {
-        return {
-          email: (jsonPayload.email || jsonPayload.sub).toLowerCase(),
-          role: jsonPayload.role || 'admin',
-          projectId: jsonPayload.projectId || null,
-          clientId: jsonPayload.clientId || null
-        };
-      }
-    }
-  } catch (e) {}
-
-  return null;
+  } catch (e) {
+    return null;
+  }
 }
 
 // Helpers for short-lived Magic Tokens (15 minutes)
@@ -102,7 +112,7 @@ export async function sendOTPEmail(env, email, otp) {
   </div>
   <h2 style="color:#6366f1;font-weight:700;margin-bottom:20px;text-align:center;">Portal Access</h2>
   <p style="color:#9ca3af;font-size:14px;line-height:1.6;text-align:center;">A login request was made. Use the OTP below to authenticate:</p>
-  <div style="font-size:36px;font-weight:800;color:#10b981;letter-spacing:6px;text-align:center;margin:30px 0;background:#161e2e;padding:20px;border-radius:8px;border:1px solid #1f2937;">${otp}</div>
+  <div style="font-size:36px;font-weight:800;color:#10b981;letter-spacing:6px;text-align:center;margin:30px 0;background:#161e2e;padding:20px;border-radius:8px;border:1px solid #1f2937;">${escapeHtml(otp)}</div>
   <p style="color:#9ca3af;font-size:12px;text-align:center;">Valid for 10 minutes. If you did not request this, please ignore this email.</p>
 </div>`,
       text: `Your Review Manager login OTP is: ${otp}\n\nValid for 10 minutes.`,
@@ -137,6 +147,7 @@ export async function sendMagicLinkEmail(env, email, magicLink, portalInfo = {})
     return { success: false, error: 'RESEND_API_KEY not configured on server' };
   }
 
+  const safeMagicLink = escapeHtml(magicLink);
   const emailPayload = {
     to: [email],
     subject,
@@ -144,16 +155,16 @@ export async function sendMagicLinkEmail(env, email, magicLink, portalInfo = {})
   <div style="text-align:center;margin-bottom:20px;">
     <img src="https://certifyied.com/certifyied_logo.png" alt="Certifyied Logo" style="height:48px;width:auto;display:block;margin:0 auto;" />
   </div>
-  <h2 style="color:#0071e3;font-weight:700;margin-bottom:20px;text-align:center;">${portalTitle}</h2>
+  <h2 style="color:#0071e3;font-weight:700;margin-bottom:20px;text-align:center;">${escapeHtml(portalTitle)}</h2>
   <p style="color:#475569;font-size:14px;line-height:1.6;text-align:center;">
     ${isInvite 
       ? `You have been registered as an authorized member for the Certifyied Autodialer platform. Click below to access your workstation instantly:` 
-      : `Click the button below to log in to your dialer account instantly. No password required:`}
+      : `Click the button below to log in to your account instantly. No password required:`}
   </p>
   <div style="text-align:center;margin:30px 0;">
-    <a href="${magicLink}" style="display:inline-block;background:#0071e3;color:#ffffff;padding:12px 24px;border-radius:8px;font-weight:600;text-decoration:none;font-size:15px;box-shadow:0 2px 4px rgba(0,113,227,0.2);">${buttonText}</a>
+    <a href="${safeMagicLink}" style="display:inline-block;background:#0071e3;color:#ffffff;padding:12px 24px;border-radius:8px;font-weight:600;text-decoration:none;font-size:15px;box-shadow:0 2px 4px rgba(0,113,227,0.2);">${escapeHtml(buttonText)}</a>
   </div>
-  <p style="color:#94a3b8;font-size:12px;line-height:1.4;word-break:break-all;">Or copy and paste this link in your browser:<br/><a href="${magicLink}" style="color:#0071e3;">${magicLink}</a></p>
+  <p style="color:#94a3b8;font-size:12px;line-height:1.4;word-break:break-all;">Or copy and paste this link in your browser:<br/><a href="${safeMagicLink}" style="color:#0071e3;">${safeMagicLink}</a></p>
   <hr style="border:0;border-top:1px solid #e2e8f0;margin:20px 0;"/>
   <p style="color:#94a3b8;font-size:11px;text-align:center;">This link is valid for 15 minutes. If you did not request this, you can safely ignore this email.</p>
 </div>`,
@@ -220,11 +231,30 @@ export async function handleAuthRequest(request, env, ctx, path, method, supabas
   // POST Send Magic Link
   if ((cleanPath === '/auth/send-magic-link' || path === '/adminApiBlog/auth/send-magic-link') && method === 'POST') {
     try {
-      const { email, redirectUrl, portalType } = await request.json();
+      const body = await request.json();
+      const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const redirectUrl = typeof body?.redirectUrl === 'string' ? body.redirectUrl.trim() : '';
+      const portalType = typeof body?.portalType === 'string' ? body.portalType.trim() : '';
+
       if (!email || !redirectUrl) {
         return new Response(JSON.stringify({ error: "Email and redirectUrl are required." }), { 
           status: 400, 
-          headers: corsHeaders 
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        });
+      }
+
+      if (!isValidEmail(email)) {
+        return new Response(JSON.stringify({ error: "Invalid email format." }), { 
+          status: 400, 
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        });
+      }
+
+      if (!isAllowedRedirectUrl(redirectUrl, request.url)) {
+        await logAction(supabaseAdmin, email, 'magic_link_blocked_redirect', { email, redirectUrl }, request.headers.get('CF-Connecting-IP') || '');
+        return new Response(JSON.stringify({ error: "Untrusted redirectUrl." }), { 
+          status: 400, 
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         });
       }
 
@@ -266,7 +296,7 @@ export async function handleAuthRequest(request, env, ctx, path, method, supabas
           } catch (e) {}
         }
 
-        if (!isAuthorized && (email.toLowerCase() === (env.ADMIN_EMAIL || '').toLowerCase() || email.toLowerCase().includes('certifyied.com'))) {
+        if (!isAuthorized && (email.toLowerCase() === (env.ADMIN_EMAIL || '').toLowerCase() || email.toLowerCase().endsWith('@certifyied.com'))) {
           isAuthorized = true;
           role = email.toLowerCase() === (env.ADMIN_EMAIL || '').toLowerCase() ? 'admin' : 'sales';
         }
@@ -392,7 +422,9 @@ export async function handleAuthRequest(request, env, ctx, path, method, supabas
         isClientPortal: role === 'client'
       });
 
-      const magicLink = `${redirectUrl}?magic_token=${magicToken}`;
+      const parsedRedirect = new URL(redirectUrl);
+      parsedRedirect.searchParams.set('magic_token', magicToken);
+      const magicLink = parsedRedirect.toString();
       await logAction(supabaseAdmin, email, 'magic_link_requested', { email, redirectUrl }, request.headers.get('CF-Connecting-IP') || '');
 
       let emailDelivery = { success: false, error: null };
@@ -413,7 +445,7 @@ export async function handleAuthRequest(request, env, ctx, path, method, supabas
           : `Magic link generated, but email delivery issue: ${emailDelivery.error}`,
         emailSent: emailDelivery.success,
         emailDelivery,
-        devMagicLink: (isAutodialerPortal || !env.RESEND_API_KEY || !emailDelivery.success) ? magicLink : undefined
+        devMagicLink: !env.RESEND_API_KEY ? magicLink : undefined
       }), {
         status: 200,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -508,7 +540,9 @@ export async function handleAuthRequest(request, env, ctx, path, method, supabas
         });
       }
 
-      const otp = Math.floor(100000 + Math.random() * 900000).toString();
+      const arr = new Uint32Array(1);
+      crypto.getRandomValues(arr);
+      const otp = (100000 + (arr[0] % 900000)).toString();
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
       await supabaseAdmin
