@@ -629,8 +629,8 @@ export async function handleReviewRequest(request, env, ctx, path, method, url, 
         }
 
         if (claimed) {
-          // 🔁 Threshold Check: If fewer than 5 suggestions are left, replenish in the background
-          if (remainingQueue.length < 5) {
+          // 🔁 Threshold Check: If 10 or fewer suggestions are left, replenish in the background
+          if (remainingQueue.length <= 10) {
             ctx.waitUntil((async () => {
               try {
                 console.log(`[Submit] Queue threshold reached (${remainingQueue.length} left). Triggering background replenishment for ${client.name}...`);
