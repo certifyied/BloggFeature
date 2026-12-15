@@ -10,36 +10,69 @@ function generateLocalSuggestions(businessName, keywordsStr, count = 3) {
   const k3 = keywords[2] || keywords[0] || defaultKeywords[2];
   const k4 = keywords[3] || keywords[1] || defaultKeywords[0];
 
-  // Tier 1: Short & Punchy (1-2 sentences, ~15-25 words)
+  // Tier 1: Short & Punchy (1-2 sentences, ~12-20 words)
   const poolShort = [
-    `Super fast and reliable service at ${businessName}! The team was very attentive with ${k1} and made everything effortless.`,
+    `Super fast and reliable service at ${businessName}! Attentive team with ${k1} and effortless experience.`,
     `Had a wonderful experience with ${businessName}. Top quality ${k2} and very friendly team, definitely 5 stars!`,
     `Truly impressed with ${businessName}! Quick turnaround, honest pricing, and skilled work on ${k1}. Highly recommended.`,
-    `Great customer care and prompt support for ${k2}. ${businessName} is easily my top recommendation!`
+    `Great customer care and prompt support for ${k2}. ${businessName} is easily my top recommendation!`,
+    `Five stars for ${businessName}! Smooth process, polite staff, and great results with ${k1}.`,
+    `Really happy with my visit to ${businessName}. Clean setup, zero waiting, and trustworthy ${k2}.`,
+    `Best experience I have had for ${k1}. Thank you to everyone at ${businessName} for the warm care!`,
+    `Quick, professional, and genuinely helpful team at ${businessName}. Would gladly visit again for ${k2}.`,
+    `Could not ask for better ${k1} than what ${businessName} delivered today. Truly appreciated!`,
+    `Warm staff and great attention to detail at ${businessName}. Everything about ${k2} went smoothly.`
   ];
 
   // Tier 2: Warm Personal / Family (2 sentences, ~25-40 words)
   const poolFamily = [
     `My family and I had an amazing experience with ${businessName}. The staff was welcoming, patient, and handled our ${k1} with great care.`,
     `Visited ${businessName} with my spouse and loved the warm hospitality. They delivered fantastic ${k1} and made us feel right at home.`,
-    `Brought my parents to ${businessName} and everything went smoothly. The team treated us like family and provided warm, dependable ${k2}.`
+    `Brought my parents to ${businessName} and everything went smoothly. The team treated us like family and provided warm, dependable ${k2}.`,
+    `I came to ${businessName} on a friend's recommendation and I am so glad I did. From ${k1} to ${k2}, the entire team was kind and reassuring.`,
+    `Thank you ${businessName} for taking such good care of us! Everyone was courteous, explained ${k1} clearly, and made the whole visit stress-free.`,
+    `We always trust ${businessName} whenever we need ${k2}. Their friendly approach and consistent quality make all the difference for our family.`,
+    `Had a very comfortable experience at ${businessName} earlier this week. They listened patiently to our concerns about ${k1} and delivered beyond expectations.`,
+    `Five stars to the wonderful team at ${businessName}. Their patience, honesty, and genuine care during our ${k2} visit really stood out.`,
+    `I was nervous at first, but the staff at ${businessName} made me feel completely at ease. Great support for ${k1} from start to finish!`,
+    `Always a pleasure visiting ${businessName}. The environment is spotless, the team is smiling, and their ${k2} service is second to none.`
   ];
 
   // Tier 3: Clear & Detailed (2-3 sentences, ~35-55 words)
   const poolHighEnglish = [
     `The professionalism and attention to detail at ${businessName} were truly impressive. From the first inquiry to completion, they handled ${k1} with complete transparency and care. Highly recommend them for reliable, top-quality service.`,
-    `Really appreciate the seamless experience delivered by ${businessName}. Their team handled our ${k2} requirements with great skill, clear communication, and zero delays. Easily one of the most dependable places around.`
+    `Really appreciate the seamless experience delivered by ${businessName}. Their team handled our ${k2} requirements with great skill, clear communication, and zero delays. Easily one of the most dependable places around.`,
+    `What sets ${businessName} apart is how clearly they explain every step before getting started. Our experience with ${k1} was smooth, well-organized, and handled with genuine expertise. Definitely worth recommending to others.`,
+    `Everything at ${businessName} felt well-planned and customer-focused from the moment we walked in. They took the time to address ${k2} thoroughly without rushing anything. Very satisfied with the outcome.`,
+    `I had high expectations for ${businessName} based on their reputation, and they still managed to exceed them. Their expertise in ${k1} and courteous follow-up made the entire process effortless. Five stars all the way.`,
+    `Finding a team that combines deep skill with genuine warmth is rare, which is why ${businessName} stands out. They resolved our ${k2} needs efficiently and kept us informed throughout. Will gladly return in the future.`,
+    `From scheduling to final wrap-up, ${businessName} delivered a polished and stress-free experience. Their focus on quality ${k1} is obvious in every interaction. I wholeheartedly recommend them to anyone looking for dependable care.`,
+    `The staff at ${businessName} went above and beyond to ensure everything went right for us. Their knowledge of ${k2} gave us complete confidence, and the results spoke for themselves. Truly a standout team.`
   ];
+
+  const shuffle = (arr) => {
+    const copy = arr.slice();
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
+  };
+
+  const sShort = shuffle(poolShort);
+  const sFamily = shuffle(poolFamily);
+  const sDetailed = shuffle(poolHighEnglish);
 
   const results = [];
   for (let i = 0; i < count; i++) {
     const slot = i % 3;
+    const tierIdx = Math.floor(i / 3);
     if (slot === 0) {
-      results.push(poolShort[Math.floor(Math.random() * poolShort.length)]);
+      results.push(sShort[tierIdx % sShort.length]);
     } else if (slot === 1) {
-      results.push(poolFamily[Math.floor(Math.random() * poolFamily.length)]);
+      results.push(sFamily[tierIdx % sFamily.length]);
     } else {
-      results.push(poolHighEnglish[Math.floor(Math.random() * poolHighEnglish.length)]);
+      results.push(sDetailed[tierIdx % sDetailed.length]);
     }
   }
   return results;
