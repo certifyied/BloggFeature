@@ -129,11 +129,11 @@ async function generateAISuggestions(env, supabaseAdmin, client, customSuggestio
   const dummyExamples = [];
   for (let i = 0; i < Math.min(count, 3); i++) {
     if (i % 3 === 0) {
-      dummyExamples.push(`"Short 1-2 line review (~20 words)..."`);
+      dummyExamples.push(`"Short 1-2 line review (~15 words)..."`);
     } else if (i % 3 === 1) {
-      dummyExamples.push(`"Warm family or personal review (~50 words)..."`);
+      dummyExamples.push(`"Warm 2-sentence personal review (~30 words)..."`);
     } else {
-      dummyExamples.push(`"Articulate high-English professional review (~90 words)..."`);
+      dummyExamples.push(`"Crisp 2-3 sentence detailed review (~45 words)..."`);
     }
   }
   const dummyJSON = `{\n  "reviews": [\n    ${dummyExamples.join(',\n    ')}\n  ]\n}`;
@@ -149,21 +149,20 @@ CONTEXT & DOMAIN REASONING:
 ${domainInstruction}
 ${industryStr ? '2' : '3'}. Ground every review in realistic, believable scenarios that real clients encounter in this specific domain. Avoid artificial clichés and robotic praise.
 
-MANDATORY PERSONAS AND LENGTH ROTATION:
-Generate exactly ${count} distinct positive (5-star) review suggestions. Every consecutive set of 3 reviews MUST strictly follow this exact rotating pattern:
+MANDATORY PERSONAS, VARIETY & CONCISE LENGTH ROTATION:
+Generate exactly ${count} unique positive (5-star) review suggestions. Every review MUST start with a different opening word/phrase and highlight a distinct angle (speed, friendliness, cleanliness, value, expertise, atmosphere, repeat visit). Every consecutive set of 3 reviews MUST strictly follow this rotating pattern:
 
-- REVIEW 1 (or 3k+1) — SHORT & PUNCHY (1-2 sentences, ~15-25 words):
+- REVIEW 1 (or 3k+1) — SHORT & PUNCHY (1-2 sentences, ~12-20 words):
   * Persona: Busy, direct mobile user leaving quick praise.
-  * Tone: Casual, punchy, straight to the point. Focuses on speed, quality, and satisfaction.
+  * Tone: Casual, punchy, straight to the point.
 
-- REVIEW 2 (or 3k+2) — WARM FAMILY / PERSONAL (2-3 sentences, ~45-65 words):
-  * Persona: Warm, community-minded customer mentioning personal/family experience ("My family and I visited...", "I came here with my spouse...", "Brought my parents...").
-  * Tone: Friendly, heartfelt, highly appreciative. Highlights welcoming staff, patience, and comfort.
+- REVIEW 2 (or 3k+2) — WARM PERSONAL / FAMILY (2 sentences, ~25-40 words):
+  * Persona: Warm customer mentioning a personal or family visit.
+  * Tone: Friendly, appreciative, highlighting welcoming staff and comfort.
 
-- REVIEW 3 (or 3k+3) — ELOQUENT / HIGH-ENGLISH PROFESSIONAL (5-7 sentences, ~85-125 words):
-  * Persona: Articulate professional with high English proficiency.
-  * Tone: Thoughtful, polished, sophisticated vocabulary (e.g., "exemplary", "impeccable", "meticulous attention to detail", "commendable diligence", "seamless experience").
-  * Structure: Details the initial requirement/problem, the team's domain expertise, the smooth execution, and an earnest recommendation.
+- REVIEW 3 (or 3k+3) — CLEAR & DETAILED (2-3 sentences, ~35-55 words):
+  * Persona: Thoughtful customer briefly describing what they needed, how well the team handled it, and why they recommend it.
+  * Tone: Polished, natural, concise (never overly wordy or essay-like).
 
 KEYWORDS INTEGRATION:
 Naturally weave in these keywords contextually without forcing or keyword-stuffing:
@@ -208,13 +207,14 @@ ${dummyJSON}`;
   for (const model of models) {
     try {
       const randomSeed = Math.floor(Math.random() * 1000000);
+      const batchNonce = crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : String(Date.now());
       const requestBody = {
         model: model,
         messages: [
           { role: 'system', content: systemPrompt },
-          { role: 'user', content: `Generate positive reviews with realistic context for "${client.name}"${industryStr ? ` (Industry: ${industryStr})` : ''} incorporating keywords: ${client.ai_keywords || ''} (Request ID: ${randomSeed})` }
+          { role: 'user', content: `Generate ${count} completely unique positive reviews with realistic context for "${client.name}"${industryStr ? ` (Industry: ${industryStr})` : ''} incorporating keywords: ${client.ai_keywords || ''} (Batch: ${batchNonce}-${randomSeed})` }
         ],
-        temperature: 0.7,
+        temperature: 0.85,
         max_tokens: 3500
       };
 
@@ -581,44 +581,78 @@ export async function handleReviewRequest(request, env, ctx, path, method, url, 
       } else if (suggestionType === 'custom' && customSuggestions.length > 0) {
         examples = customSuggestions;
       } else if (suggestionType === 'ai') {
-        // --- QUEUE BATCH CACHE SYSTEM ---
-        const cacheQueue = Array.isArray(client.cached_suggestions) ? client.cached_suggestions : [];
-        
-        if (cacheQueue.length >= 3) {
-          // ⚡ Serve the first 3 suggestions from the queue
-          examples = cacheQueue.slice(0, 3);
-          const remainingQueue = cacheQueue.slice(3);
+        // --- ATOMIC QUEUE BATCH CACHE SYSTEM (prevents concurrent duplicate suggestions) ---
+        let claimed = false;
+        let currentQueue = Array.isArray(client.cached_suggestions) ? client.cached_suggestions : [];
+        let currentUsedAt = client.suggestions_used_at || null;
+        let remainingQueue = [];
 
-          // Update the queue in the database by removing the served items
-          ctx.waitUntil((async () => {
-            try {
-              await supabaseAdmin.from('review_clients').update({
-                cached_suggestions: remainingQueue,
-                suggestions_used_at: new Date().toISOString()
-              }).eq('id', clientId);
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (currentQueue.length < 3) break;
 
-              // 🔁 Threshold Check: If fewer than 5 suggestions are left, replenish the queue back to 20 suggestions in the background!
-              if (remainingQueue.length < 5) {
+          const candidateExamples = currentQueue.slice(0, 3);
+          const candidateRemaining = currentQueue.slice(3);
+          const newUsedAt = new Date().toISOString();
+
+          let claimQuery = supabaseAdmin
+            .from('review_clients')
+            .update({
+              cached_suggestions: candidateRemaining,
+              suggestions_used_at: newUsedAt
+            })
+            .eq('id', clientId);
+
+          if (currentUsedAt) {
+            claimQuery = claimQuery.eq('suggestions_used_at', currentUsedAt);
+          } else {
+            claimQuery = claimQuery.is('suggestions_used_at', null);
+          }
+
+          const { data: claimedRow } = await claimQuery.select('id').maybeSingle();
+          if (claimedRow) {
+            examples = candidateExamples;
+            remainingQueue = candidateRemaining;
+            claimed = true;
+            break;
+          }
+
+          // Concurrent request claimed this batch first — re-fetch latest queue and retry
+          const { data: freshClient } = await supabaseAdmin
+            .from('review_clients')
+            .select('cached_suggestions, suggestions_used_at')
+            .eq('id', clientId)
+            .maybeSingle();
+
+          if (!freshClient) break;
+          currentQueue = Array.isArray(freshClient.cached_suggestions) ? freshClient.cached_suggestions : [];
+          currentUsedAt = freshClient.suggestions_used_at || null;
+        }
+
+        if (claimed) {
+          // 🔁 Threshold Check: If fewer than 5 suggestions are left, replenish in the background
+          if (remainingQueue.length < 5) {
+            ctx.waitUntil((async () => {
+              try {
                 console.log(`[Submit] Queue threshold reached (${remainingQueue.length} left). Triggering background replenishment for ${client.name}...`);
                 let freshExamples = await generateAISuggestions(env, supabaseAdmin, client, customSuggestions, 20);
                 if (freshExamples && freshExamples.length > 0) {
-                  // Merge any leftovers and cap at 20 total suggestions
-                  const replenishedQueue = [...remainingQueue, ...freshExamples].slice(0, 20);
+                  const existingNorm = new Set(remainingQueue.map(s => String(s).trim().toLowerCase()));
+                  const dedupedFresh = freshExamples.filter(s => !existingNorm.has(String(s).trim().toLowerCase()));
+                  const replenishedQueue = [...remainingQueue, ...dedupedFresh].slice(0, 20);
                   await supabaseAdmin.from('review_clients').update({
                     cached_suggestions: replenishedQueue,
                     suggestions_cached_at: new Date().toISOString()
                   }).eq('id', clientId);
                   console.log(`[Submit] ✅ Queue replenished back to ${replenishedQueue.length} for ${client.name}`);
                 }
+              } catch (bgErr) {
+                console.error(`[Submit] Background queue maintenance failed for ${client.name}:`, bgErr.message);
               }
-            } catch (bgErr) {
-              console.error(`[Submit] Background queue maintenance failed for ${client.name}:`, bgErr.message);
-            }
-          })());
-
+            })());
+          }
         } else {
           // Queue is empty or has fewer than 3 items: Serve whatever is left, fill the rest with local fallback suggestions
-          examples = [...cacheQueue];
+          examples = [...currentQueue];
           while (examples.length < 3) {
             const fallbackSet = generateLocalSuggestions(client.name, client.ai_keywords);
             examples.push(fallbackSet[examples.length % fallbackSet.length]);
