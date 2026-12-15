@@ -18,17 +18,17 @@ function generateLocalSuggestions(businessName, keywordsStr, count = 3) {
     `Great customer care and prompt support for ${k2}. ${businessName} is easily my top recommendation!`
   ];
 
-  // Tier 2: Warm Family / Personal (2-3 sentences, ~45-65 words)
+  // Tier 2: Warm Personal / Family (2 sentences, ~25-40 words)
   const poolFamily = [
-    `My family and I had an amazing experience with ${businessName}. The staff was incredibly welcoming, patient, and made sure all our requirements were addressed with care. Their attention to ${k1} and ${k2} really sets them apart, and we will definitely be recommending them to our friends!`,
-    `Visited ${businessName} recently with my spouse and we were blown away by the hospitality and care. They handled our requirements with so much attention to detail and delivered fantastic ${k1}. It is so refreshing to see a team that genuinely cares about their customers.`,
-    `I brought my parents to ${businessName} and could not be happier with how smoothly everything went. From the moment we connected, the team treated us like family while taking care of ${k2}. Outstanding service and warm, dependable support!`
+    `My family and I had an amazing experience with ${businessName}. The staff was welcoming, patient, and handled our ${k1} with great care.`,
+    `Visited ${businessName} with my spouse and loved the warm hospitality. They delivered fantastic ${k1} and made us feel right at home.`,
+    `Brought my parents to ${businessName} and everything went smoothly. The team treated us like family and provided warm, dependable ${k2}.`
   ];
 
-  // Tier 3: Eloquent / High-English Professional (5-7 sentences, ~85-125 words)
+  // Tier 3: Clear & Detailed (2-3 sentences, ~35-55 words)
   const poolHighEnglish = [
-    `The level of professionalism and meticulous attention to detail demonstrated by the team at ${businessName} was truly commendable. From the initial consultation through to the final execution, every single aspect of their service was handled with utmost transparency, precision, and diligence. Their expertise in ${k1} was evident from the outset, and they consistently went above and beyond to ensure our expectations were not merely met, but thoroughly exceeded. In an industry where reliability is rare, ${businessName} stands out as a benchmark of quality and integrity. I have zero hesitation in recommending them to anyone seeking dependable support and top-tier expertise.`,
-    `I would like to place on record my sincere appreciation for the exemplary service delivered by ${businessName}. Their staff demonstrated an admirable grasp of technical nuances and executed our requirements concerning ${k2} with impeccable precision. Communication remained seamless and courteous throughout the entire engagement, leaving no room for ambiguity or delay. It is exceedingly rare to encounter an organization that combines profound domain expertise with such a courteous, customer-centric approach. I wholeheartedly endorse ${businessName} for anyone who values dependable timelines, skilled workmanship, and peerless professionalism.`
+    `The professionalism and attention to detail at ${businessName} were truly impressive. From the first inquiry to completion, they handled ${k1} with complete transparency and care. Highly recommend them for reliable, top-quality service.`,
+    `Really appreciate the seamless experience delivered by ${businessName}. Their team handled our ${k2} requirements with great skill, clear communication, and zero delays. Easily one of the most dependable places around.`
   ];
 
   const results = [];
@@ -571,10 +571,16 @@ export async function handleReviewRequest(request, env, ctx, path, method, url, 
       const suggestionType = client.suggestion_type || 'ai';
       const customSuggestions = Array.isArray(client.custom_suggestions) ? client.custom_suggestions : [];
 
-      // Origin guard: Verify request originates from reviewmanager.in
+      // Origin guard: Verify request originates from reviewmanager.in or certifyied.com
       const origin = request.headers.get('origin') || '';
       const referer = request.headers.get('referer') || '';
-      const isAllowedOrigin = origin.includes('reviewmanager.in') || referer.includes('reviewmanager.in') || origin.includes('localhost') || referer.includes('localhost');
+      const isAllowedOrigin =
+        origin.includes('reviewmanager.in') ||
+        referer.includes('reviewmanager.in') ||
+        origin.includes('certifyied.com') ||
+        referer.includes('certifyied.com') ||
+        origin.includes('localhost') ||
+        referer.includes('localhost');
 
       if (!isAllowedOrigin) {
         examples = ["Good service", "Good service", "Good service"];
@@ -608,8 +614,23 @@ export async function handleReviewRequest(request, env, ctx, path, method, url, 
             claimQuery = claimQuery.is('suggestions_used_at', null);
           }
 
-          const { data: claimedRow } = await claimQuery.select('id').maybeSingle();
+          const { data: claimedRow, error: claimErr } = await claimQuery.select('id').maybeSingle();
           if (claimedRow) {
+            examples = candidateExamples;
+            remainingQueue = candidateRemaining;
+            claimed = true;
+            break;
+          }
+
+          if (claimErr) {
+            // Fallback: update directly if timestamp comparison isn't supported
+            await supabaseAdmin
+              .from('review_clients')
+              .update({
+                cached_suggestions: candidateRemaining,
+                suggestions_used_at: newUsedAt
+              })
+              .eq('id', clientId);
             examples = candidateExamples;
             remainingQueue = candidateRemaining;
             claimed = true;
@@ -626,6 +647,20 @@ export async function handleReviewRequest(request, env, ctx, path, method, url, 
           if (!freshClient) break;
           currentQueue = Array.isArray(freshClient.cached_suggestions) ? freshClient.cached_suggestions : [];
           currentUsedAt = freshClient.suggestions_used_at || null;
+        }
+
+        if (!claimed && currentQueue.length >= 3) {
+          // Final fallback if 3 CAS retries all collided
+          examples = currentQueue.slice(0, 3);
+          remainingQueue = currentQueue.slice(3);
+          await supabaseAdmin
+            .from('review_clients')
+            .update({
+              cached_suggestions: remainingQueue,
+              suggestions_used_at: new Date().toISOString()
+            })
+            .eq('id', clientId);
+          claimed = true;
         }
 
         if (claimed) {
