@@ -362,6 +362,9 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+// In-memory L1 idempotency cache for /submit (bounded to 500 entries)
+const submitIdempotencyCache = new Map();
+
 export async function handleReviewRequest(request, env, ctx, path, method, url, payload, supabaseAdmin, corsHeaders, logAction) {
   
   // ==========================================
@@ -432,13 +435,46 @@ export async function handleReviewRequest(request, env, ctx, path, method, url, 
   // POST Submit Review (Feedbacks / Gatekeeper)
   if (path === '/adminApiBlog/api/reviews/public/submit' && method === 'POST') {
     try {
-      const { clientId, rating, reviewer_name, reviewer_email, comment, draft, refresh, refreshCount } = await request.json();
+      const body = await request.json();
+      const { clientId, rating, reviewer_name, reviewer_email, comment, draft, refresh, refreshCount } = body;
+      const rawIdempotencyKey = request.headers.get('Idempotency-Key') || body.idempotencyKey || '';
+      const idempotencyKey = typeof rawIdempotencyKey === 'string' ? rawIdempotencyKey.trim().slice(0, 128) : '';
 
       if (!clientId || !rating) {
         return new Response(JSON.stringify({ error: "clientId and rating are required." }), { 
           status: 400, 
           headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
         });
+      }
+
+      // Idempotency lookup for 4-5 star facilitation (prevents double-pop on refresh/retry)
+      const idemCacheKey = idempotencyKey && Number(rating) >= 4
+        ? `${clientId}:${idempotencyKey}`
+        : null;
+      const idemCacheUrl = idemCacheKey
+        ? new Request(`https://idempotency.internal/submit/${encodeURIComponent(idemCacheKey)}`, { method: 'GET' })
+        : null;
+
+      if (idemCacheKey) {
+        const memHit = submitIdempotencyCache.get(idemCacheKey);
+        if (memHit && memHit.expiresAt > Date.now()) {
+          return new Response(JSON.stringify({ ...memHit.payload, idempotent: true }), {
+            status: 200,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+          });
+        }
+        try {
+          if (typeof caches !== 'undefined' && caches.default) {
+            const edgeHit = await caches.default.match(idemCacheUrl);
+            if (edgeHit) {
+              const cachedPayload = await edgeHit.json();
+              return new Response(JSON.stringify({ ...cachedPayload, idempotent: true }), {
+                status: 200,
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+              });
+            }
+          }
+        } catch (cacheErr) {}
       }
 
       // Retrieve client review info
@@ -715,13 +751,37 @@ export async function handleReviewRequest(request, env, ctx, path, method, url, 
         }
       }
 
-      return new Response(JSON.stringify({
+      const responsePayload = {
         success: true,
         action: 'review_facilitation',
         examples,
         google_review_link: client.google_review_link,
         copy_mode: client.copy_mode || 'auto'
-      }), { 
+      };
+
+      if (idemCacheKey) {
+        if (submitIdempotencyCache.size >= 500) {
+          const oldestKey = submitIdempotencyCache.keys().next().value;
+          if (oldestKey) submitIdempotencyCache.delete(oldestKey);
+        }
+        submitIdempotencyCache.set(idemCacheKey, {
+          payload: responsePayload,
+          expiresAt: Date.now() + 30 * 60 * 1000
+        });
+        try {
+          if (typeof caches !== 'undefined' && caches.default && idemCacheUrl) {
+            const cacheResp = new Response(JSON.stringify(responsePayload), {
+              headers: {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'public, max-age=1800'
+              }
+            });
+            ctx.waitUntil(caches.default.put(idemCacheUrl, cacheResp));
+          }
+        } catch (cachePutErr) {}
+      }
+
+      return new Response(JSON.stringify(responsePayload), { 
         status: 200, 
         headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
       });
