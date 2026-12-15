@@ -447,15 +447,19 @@ export async function handleReviewRequest(request, env, ctx, path, method, url, 
         });
       }
 
-      // Idempotency lookup for 4-5 star facilitation (prevents double-pop on refresh/retry)
-      const idemCacheKey = idempotencyKey && Number(rating) >= 4
+      // Idempotency lookup for 4-5 star facilitation (10 min TTL; bypass if invalid key or explicit refresh)
+      const isValidIdemKey =
+        idempotencyKey.length >= 8 &&
+        idempotencyKey !== 'undefined' &&
+        idempotencyKey !== 'null';
+      const idemCacheKey = isValidIdemKey && Number(rating) >= 4
         ? `${clientId}:${idempotencyKey}`
         : null;
       const idemCacheUrl = idemCacheKey
         ? new Request(`https://idempotency.internal/submit/${encodeURIComponent(idemCacheKey)}`, { method: 'GET' })
         : null;
 
-      if (idemCacheKey) {
+      if (idemCacheKey && !refresh) {
         const memHit = submitIdempotencyCache.get(idemCacheKey);
         if (memHit && memHit.expiresAt > Date.now()) {
           return new Response(JSON.stringify({ ...memHit.payload, idempotent: true }), {
@@ -766,14 +770,14 @@ export async function handleReviewRequest(request, env, ctx, path, method, url, 
         }
         submitIdempotencyCache.set(idemCacheKey, {
           payload: responsePayload,
-          expiresAt: Date.now() + 30 * 60 * 1000
+          expiresAt: Date.now() + 10 * 60 * 1000
         });
         try {
           if (typeof caches !== 'undefined' && caches.default && idemCacheUrl) {
             const cacheResp = new Response(JSON.stringify(responsePayload), {
               headers: {
                 'Content-Type': 'application/json',
-                'Cache-Control': 'public, max-age=1800'
+                'Cache-Control': 'public, max-age=600'
               }
             });
             ctx.waitUntil(caches.default.put(idemCacheUrl, cacheResp));
