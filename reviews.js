@@ -759,30 +759,34 @@ export async function handleReviewRequest(request, env, ctx, path, method, url, 
             })());
           }
         } else {
-          // Queue is empty or has fewer than 3 items: Serve whatever is left, fill the rest with local fallback suggestions
+          // Queue is empty or has fewer than 3 items: Serve whatever is left, fill the rest with shuffled local fallback, and clear/seed queue synchronously
+          const fallbackPool = generateLocalSuggestions(client.name, client.ai_keywords, 20);
           examples = [...currentQueue];
-          while (examples.length < 3) {
-            const fallbackSet = generateLocalSuggestions(client.name, client.ai_keywords);
-            examples.push(fallbackSet[examples.length % fallbackSet.length]);
+          let fIdx = 0;
+          while (examples.length < 3 && fIdx < fallbackPool.length) {
+            examples.push(fallbackPool[fIdx++]);
           }
+          const seedQueue = fallbackPool.slice(fIdx);
 
-          // Fetch 20 fresh AI suggestions to fully populate the cache in the background
+          await supabaseAdmin.from('review_clients').update({
+            cached_suggestions: seedQueue,
+            suggestions_used_at: new Date().toISOString()
+          }).eq('id', clientId);
+
+          // Fetch 20 fresh AI suggestions to replace the seed queue in the background
           ctx.waitUntil((async () => {
             try {
               let freshExamples = await generateAISuggestions(env, supabaseAdmin, client, customSuggestions, 20);
-              if (!freshExamples || freshExamples.length === 0) {
-                // Generate 20 local fallback suggestions if AI fails
-                freshExamples = generateLocalSuggestions(client.name, client.ai_keywords, 20);
+              if (freshExamples && freshExamples.length > 0) {
+                await supabaseAdmin.from('review_clients').update({
+                  cached_suggestions: freshExamples,
+                  suggestions_cached_at: new Date().toISOString(),
+                  suggestions_used_at: new Date().toISOString()
+                }).eq('id', clientId);
+                console.log(`[Submit] ✅ Fully populated fresh AI queue of ${freshExamples.length} suggestions for ${client.name}`);
               }
-
-              await supabaseAdmin.from('review_clients').update({
-                cached_suggestions: freshExamples,
-                suggestions_cached_at: new Date().toISOString(),
-                suggestions_used_at: new Date().toISOString()
-              }).eq('id', clientId);
-              console.log(`[Submit] ✅ Fully populated fresh queue of ${freshExamples.length} suggestions for ${client.name}`);
             } catch (bgErr) {
-              console.error(`[Submit] Background cache initialization failed for ${client.name}:`, bgErr.message);
+              console.error(`[Submit] Background AI cache initialization failed for ${client.name}:`, bgErr.message);
             }
           })());
         }
